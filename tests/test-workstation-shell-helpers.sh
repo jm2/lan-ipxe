@@ -18,6 +18,10 @@ load_helpers() {
   # The selected repository script is intentionally dynamic.
   # shellcheck disable=SC1090
   source <(sed '/^#--- Preflight/,$d' "${REPO_ROOT}/${script}")
+  # Preflight sources the shared Freon renderer (also run by
+  # freon-sensors.service at boot).
+  # shellcheck source=files/usr/local/libexec/freon-sensors
+  source "${REPO_ROOT}/files/usr/local/libexec/freon-sensors"
 }
 
 test_put_file() (
@@ -162,6 +166,46 @@ test_freon_sensors() (
   # Nothing recognized: no keyfile, so Freon keeps average/maximum.
   [[ -z $(freon unknown qcom) ]]
   [[ -z $(freon intel apple) ]]
+)
+
+# The boot-time refresh: rewrites the keyfile and runs dconf update only when
+# the render changed (a GPU swap), removes it when nothing is recognized, and
+# never touches a converged system.
+test_freon_refresh() (
+  # shellcheck source=files/usr/local/libexec/freon-sensors
+  source "${REPO_ROOT}/files/usr/local/libexec/freon-sensors"
+  local dir=${TEST_ROOT}/freon-refresh updates=0 render
+  install -d "${dir}/db/local.d"
+  FREON_SENSORS_KEYFILE=${dir}/db/local.d/20-freon-sensors
+  render_freon_sensors_live() { [[ -z ${render} ]] || printf '%s\n' "${render}"; }
+  freon_dconf_update() { updates=$((updates + 1)); }
+  # Arc card on i915 at setup time: its unlabeled sensor.
+  render=$'[org/gnome/shell/extensions/freon]\nhot-sensors=[\'Tctl\', \'temp1-1\']'
+  freon_sensors_refresh >/dev/null
+  (( updates == 1 ))
+  freon_sensors_refresh >/dev/null
+  (( updates == 1 ))
+  # Swapped for a Radeon: re-rendered, dconf updated once.
+  render=$'[org/gnome/shell/extensions/freon]\nhot-sensors=[\'Tctl\', \'edge\']'
+  freon_sensors_refresh >/dev/null
+  (( updates == 2 ))
+  grep -Fxq "hot-sensors=['Tctl', 'edge']" "${FREON_SENSORS_KEYFILE}"
+  [[ $(stat -c %a "${FREON_SENSORS_KEYFILE}") == 644 ]]
+  # Nothing staged is left where dconf update would read it.
+  [[ $(find "${dir}" -type f | wc -l) == 1 ]]
+  # Nothing recognized: the keyfile goes, once.
+  render=
+  freon_sensors_refresh >/dev/null
+  (( updates == 3 ))
+  [[ ! -e ${FREON_SENSORS_KEYFILE} ]]
+  freon_sensors_refresh >/dev/null
+  (( updates == 3 ))
+  # A failed render changes nothing.
+  render_freon_sensors_live() { return 1; }
+  ! freon_sensors_refresh 2>/dev/null
+  (( updates == 3 ))
+  # Sourcing defines functions only; it never runs the refresh.
+  [[ -z $(bash -c 'source "$1"' _ "${REPO_ROOT}/files/usr/local/libexec/freon-sensors") ]]
 )
 
 test_cpu_platform() (
@@ -322,6 +366,8 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   test_rtl8159_firmware "${script}"
   printf 'PASS %s RTL8159 firmware install and distro hand-off\n' "${script}"
 done
+test_freon_refresh
+printf 'PASS Freon boot-time refresh converges on hardware changes\n'
 test_pacman_statuses
 printf 'PASS pacman missing-package status handling\n'
 test_pacman_operational_failure

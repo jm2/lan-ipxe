@@ -1,0 +1,23 @@
+# Managed by setup-{fedora,arch}-workstation.sh. Re-renders Freon's default
+# panel sensors (CPU package + GPU) at every boot so a swapped GPU never leaves
+# the panel on a stale sensor key (see /usr/local/libexec/freon-sensors). The
+# keyfile and dconf database are rewritten only when the hardware changed.
+[Unit]
+Description=Pick Freon's default CPU/GPU panel sensors for the installed hardware
+After=systemd-udev-trigger.service systemd-modules-load.service local-fs.target
+# Before the login screen and first session read the dconf defaults.
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/freon-sensors
+# udevadm settle is capped at 30s inside the helper; never hold up GDM longer.
+TimeoutStartSec=60
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/dconf/db
+
+[Install]
+WantedBy=graphical.target

@@ -495,6 +495,8 @@ MANAGED_FILES=(
   "root|usr/local/libexec/clamav-media-scan|/usr/local/libexec/clamav-media-scan|0755"
   "root|etc/systemd/system/aide-check.service|/etc/systemd/system/aide-check.service|0644"
   "root|etc/systemd/system/aide-check.timer|/etc/systemd/system/aide-check.timer|0644"
+  "root|etc/systemd/system/freon-sensors.service|/etc/systemd/system/freon-sensors.service|0644"
+  "root|usr/local/libexec/freon-sensors|/usr/local/libexec/freon-sensors|0755"
   "root|usr/local/libexec/game-packages-repo|/usr/local/libexec/game-packages-repo|0755"
   "root|etc/NetworkManager/dispatcher.d/50-game-packages|/etc/NetworkManager/dispatcher.d/50-game-packages|0755"
 )
@@ -776,118 +778,10 @@ ensure_game_packages_repo() {
 DCONF_LOCAL_DIR=/etc/dconf/db/local.d
 FREON_SENSORS_KEYFILE=${DCONF_LOCAL_DIR}/20-freon-sensors
 
-# detect_cpu_platform [root]: prints intel, amd, qualcomm, apple, nvidia, or
-# unknown. x86 trusts vendor_id; Arm checks the device tree, then the SMCCC
-# SoC ID (JEP106 manufacturer), then the MIDR implementer (NVIDIA GB10/N1X use
-# Arm-designed cores, so the implementer alone cannot identify them). The
-# optional root is a test seam.
-detect_cpu_platform() {
-  local root=${1:-} vendor compat soc implementer
-  vendor=$(awk -F': *' '/^vendor_id/ {print $2; exit}' "${root}/proc/cpuinfo" 2>/dev/null) || vendor=
-  case ${vendor} in
-    GenuineIntel) echo intel; return 0 ;;
-    AuthenticAMD|HygonGenuine) echo amd; return 0 ;;
-  esac
-  compat=$(tr '\0' ' ' 2>/dev/null <"${root}/sys/firmware/devicetree/base/compatible") || compat=
-  case ${compat} in
-    *apple,*) echo apple; return 0 ;;
-    *qcom,*) echo qualcomm; return 0 ;;
-    *nvidia,*) echo nvidia; return 0 ;;
-  esac
-  soc=$(cat "${root}/sys/devices/soc0/soc_id" 2>/dev/null) || soc=
-  case ${soc} in
-    jep106:0070:*) echo qualcomm; return 0 ;;
-    jep106:036b:*) echo nvidia; return 0 ;;
-  esac
-  implementer=$(awk -F': *' '/^CPU implementer/ {print $2; exit}' "${root}/proc/cpuinfo" 2>/dev/null) || implementer=
-  case ${implementer,,} in
-    0x51) echo qualcomm ;;
-    0x61) echo apple ;;
-    0x4e) echo nvidia ;;
-    *) echo unknown ;;
-  esac
-}
-
-# render_freon_sensors <platform> <sensors-json-file> [nvidia-gpu-name...]:
-# prints a dconf keyfile choosing Freon's panel sensors, or nothing when no
-# known sensor is present (Freon then keeps its average/maximum default).
-# Sensor keys follow Freon 61's own naming: the lm-sensors feature label,
-# suffixed -1, -2, ... for repeats in Freon's listing order (GPU chips, then
-# nvidia-smi GPUs, then the remaining chips; drive chips last). One CPU
-# package sensor per platform, plus one GPU sensor when a discrete GPU (or an
-# AMD iGPU, which has its own amdgpu sensor) is present. NVIDIA's proprietary
-# driver is read through nvidia-smi, so that case also enables use-gpu-nvidia.
-render_freon_sensors() {
-  local platform=$1 json=$2
-  shift 2
-  jq -r --arg platform "${platform}" --args '
-    def gvstr: ([39] | implode) as $q | ([92] | implode) as $b | $q + (split($b) | join($b + $b) | split($q) | join($b + $q)) + $q;
-    def temps($chips):
-      [$chips[] | .key as $chip | (.value | objects | to_entries[])
-        | select(.value | type == "object" and (keys | any(test("^temp[0-9]+_input"))))
-        | {chip: $chip, label: .key}];
-    def gpuchip: test("radeon|amdgpu|nouveau");
-    def drivechip: test("drivetemp|nvme");
-    def uniq_name($names; $label; $i):
-      (if $i == 0 then $label else "\($label)-\($i)" end) as $n
-      | if ($names | index([$n])) then uniq_name($names; $label; $i + 1) else $n end;
-    to_entries as $chips
-    | (temps([$chips[] | select(.key | gpuchip)])
-       + [$ARGS.positional[] | {chip: "nvidia-smi", label: .}]
-       + temps([$chips[] | select((.key | gpuchip | not) and (.key | drivechip | not))])
-       + temps([$chips[] | select(.key | drivechip)]))
-    | reduce .[] as $s ([]; . + [$s + {key: uniq_name(map(.key); $s.label; 0)}])
-    | . as $all
-    | def pick(f): first($all[] | select(f)) // empty;
-    def chip(re): .chip | test(re);
-    ([ if $platform == "intel" then
-         pick(chip("^coretemp-") and .label == "Package id 0") // pick(chip("^coretemp-"))
-       elif $platform == "amd" then
-         pick(chip("^(k10temp|zenpower)-") and .label == "Tctl")
-         // pick(chip("^(k10temp|zenpower)-") and .label == "Tdie")
-         // pick(chip("^(k10temp|zenpower)-"))
-       elif $platform == "apple" then
-         pick(chip("^macsmc") and (.label | test("cpu|p-?core|pacc"; "i")))
-         // pick(chip("^cpu[a-z0-9_]*-virtual-"))
-       elif $platform == "qualcomm" or $platform == "nvidia" then
-         pick(chip("^cpu[a-z0-9_]*-virtual-"))
-       else empty end ][0]) as $cpu
-    | ([ pick(.chip == "nvidia-smi")
-         // ([$all[] | select(chip("^amdgpu-"))] as $amd
-             | ([$amd[] | select(.label == "junction") | .chip] | first) as $dgpu
-             | if $dgpu then first($amd[] | select(.chip == $dgpu and .label == "edge")) // empty else empty end)
-         // pick(chip("^xe-") and .label == "pkg") // pick(chip("^(xe|i915)-"))
-         // pick(chip("^(nouveau|radeon)-"))
-         // pick(chip("^amdgpu-") and .label == "edge") ][0]) as $gpu
-    | [$cpu, $gpu | select(. != null)] as $hot
-    | if ($hot | length) == 0 then empty else
-        "[org/gnome/shell/extensions/freon]",
-        "hot-sensors=[" + ($hot | map(.key | gvstr) | join(", ")) + "]",
-        (if $gpu.chip == "nvidia-smi" then "use-gpu-nvidia=true" else empty end)
-      end
-  ' "$@" <"${json}"
-}
-
-# nvidia_gpu_names: the names Freon's nvidia-smi reader labels GPUs with.
-nvidia_gpu_names() {
-  [[ -d /proc/driver/nvidia/gpus ]] && command -v nvidia-smi >/dev/null || return 0
-  nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | sed 's/[[:space:]]*$//' || true
-}
-
-# render_freon_sensors_live: render_freon_sensors for this machine.
-render_freon_sensors_live() {
-  local json names=()
-  command -v sensors >/dev/null || return 0
-  json=$(mktemp) || die "could not create a temporary file"
-  if ! sensors -A -j >"${json}" 2>/dev/null; then
-    rm -f -- "${json}"
-    return 0
-  fi
-  mapfile -t names < <(nvidia_gpu_names)
-  render_freon_sensors "$(detect_cpu_platform)" "${json}" "${names[@]}" \
-    || { rm -f -- "${json}"; die "could not render the Freon sensor defaults"; }
-  rm -f -- "${json}"
-}
+# detect_cpu_platform, render_freon_sensors (the per-platform CPU/GPU sensor
+# choice) and render_freon_sensors_live live in the boot-time helper that
+# freon-sensors.service runs (files/usr/local/libexec/freon-sensors), so setup,
+# --check and every later boot render identically; Preflight sources it.
 
 # strv_merge <current-strv> <remove-csv> <disabled-strv> <uuid>...: prints the
 # GVariant string array of current, minus remove-csv entries, plus each uuid
@@ -1184,7 +1078,7 @@ reconcile_user_gnome() {
 # sets PUT_FILE_CHANGED like put_file.
 apply_freon_sensors() {
   local rendered=${WORK_DIR}/20-freon-sensors
-  render_freon_sensors_live >"${rendered}"
+  render_freon_sensors_live >"${rendered}" || die "could not render the Freon sensor defaults"
   if [[ -s ${rendered} ]]; then
     put_file -s "${rendered}" "${FREON_SENSORS_KEYFILE}"
   elif [[ -e ${FREON_SENSORS_KEYFILE} ]]; then
@@ -1200,7 +1094,7 @@ apply_freon_sensors() {
 # freon_sensors_current: read-only mirror of apply_freon_sensors for --check.
 freon_sensors_current() {
   local rendered
-  rendered=$(render_freon_sensors_live)
+  rendered=$(render_freon_sensors_live) || return 1
   if [[ -z ${rendered} ]]; then
     [[ ! -e ${FREON_SENSORS_KEYFILE} ]]
   else
@@ -2991,7 +2885,7 @@ check_security_state() {
   check_game_firewall_services
   for unit in clamav-freshclam.service clamav-daemon.service \
               clamav-clamonacc.service clamav-media-scan.service \
-              firewalld.service auditd.service aide-check.timer; do
+              firewalld.service auditd.service aide-check.timer freon-sensors.service; do
     if systemctl is-enabled --quiet "${unit}" 2>/dev/null; then
       report CURRENT "${unit}: enabled"
     else
@@ -3258,7 +3152,8 @@ print_plan() {
   printf 'PLAN: Wazuh agent (AUR wazuh-agent)%s\n' \
     "$( if [[ -n ${WAZUH_MANAGER} ]]; then printf ': configured for %s and enabled after the AUR phase' "${WAZUH_MANAGER}"; else printf '; left disabled (pass --wazuh-manager)'; fi )"
   printf 'PLAN: GNOME defaults (dconf profile + local.d keyfiles above) + Freon sensors rendered\n'
-  printf '      for this CPU/GPU -> %s; remove %s\n' "${FREON_SENSORS_KEYFILE}" "${RETIRED_GNOME_EXTENSION_PKGS[*]}"
+  printf '      for this CPU/GPU -> %s, re-rendered at every boot by freon-sensors.service\n' "${FREON_SENSORS_KEYFILE}"
+  printf '      (GPU swaps); remove %s\n' "${RETIRED_GNOME_EXTENSION_PKGS[*]}"
   printf 'PLAN: merge required extensions into a saved user enabled-extensions list;\n'
   printf '      reset a saved wallpaper equal to the distro default\n'
   if [[ ${PROFILE} == full ]]; then
@@ -3307,6 +3202,9 @@ fi
 [[ -f /etc/arch-release ]] || die "This script is for Arch Linux."
 [[ $(uname -m) == x86_64 ]] || die "This package set targets Arch Linux x86_64."
 [[ -d ${FILES} ]] || die "Payload directory not found: ${FILES}"
+# Freon's sensor renderer, shared with freon-sensors.service.
+# shellcheck source=files/usr/local/libexec/freon-sensors
+source "${FILES}/usr/local/libexec/freon-sensors" || die "could not load ${FILES}/usr/local/libexec/freon-sensors"
 command -v pacman-conf >/dev/null || die "pacman-conf is required."
 command -v cmp >/dev/null || die "cmp (diffutils) is required."
 pacman -Q pacman &>/dev/null || die "the local pacman database is not readable."
@@ -3567,6 +3465,12 @@ put_file -s "${FILES}/etc/dconf/db/local.d/10-shell-arch" /etc/dconf/db/local.d/
 (( PUT_FILE_CHANGED )) && DCONF_CHANGED=1
 apply_freon_sensors
 (( PUT_FILE_CHANGED )) && DCONF_CHANGED=1
+# The same renderer runs at every boot (freon-sensors.service, ordered before
+# GDM), so a swapped GPU gets its sensor without rerunning this script.
+put_file -s "${FILES}/usr/local/libexec/freon-sensors" /usr/local/libexec/freon-sensors 0755
+put_file -s "${FILES}/etc/systemd/system/freon-sensors.service" /etc/systemd/system/freon-sensors.service
+(( PUT_FILE_CHANGED )) && sudo systemctl daemon-reload
+enable_unit freon-sensors.service
 if [[ ${PROFILE} == full ]]; then
   apply_games_folder
   (( PUT_FILE_CHANGED )) && DCONF_CHANGED=1
