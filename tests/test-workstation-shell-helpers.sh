@@ -252,6 +252,48 @@ test_games_folder() (
     "${REPO_ROOT}"/files/etc/dconf/db/local.d/10-shell-{fedora,arch}
 )
 
+test_rtl8159_firmware() (
+  load_helpers "$1"
+  local root=${TEST_ROOT}/rtl8159-${1%.sh} vendored
+  vendored=${REPO_ROOT}/files/usr/lib/firmware/rtl_nic/rtl8159-1.fw
+  install -d "${root}/fw"
+  # The vendored blob is the pinned, verified build.
+  [[ $(sha256sum "${vendored}") == "${RTL8159_FW_SHA256} "* ]]
+  [[ $(stat -c %s "${vendored}") == 17496 ]]
+  grep -aFq 'rtl8159-1 v2.22.1 2026/06/03' "${vendored}"
+  grep -Fq "${RTL8159_FW_SHA256}" "${REPO_ROOT}/build_archiso.sh"
+  grep -Fq "${RTL8159_FW_SHA256}" "${REPO_ROOT}/files/usr/lib/firmware/rtl_nic/README.md"
+
+  # shellcheck disable=SC2034 # read by the sourced helpers
+  FILES=${REPO_ROOT}/files
+  RTL8159_FW=${root}/fw/rtl8159-1.fw
+  local log=${root}/log
+  : >"${log}"
+  note() { :; }
+  sudo() { printf '%s\n' "$*" >>"${log}"; "$@"; }
+  put_file() { printf 'put %s\n' "${*: -1}" >>"${log}"; cp -- "${*: -2:1}" "${RTL8159_FW}"; PUT_FILE_CHANGED=1; }
+
+  # No distro copy: ours is installed and the initramfs flagged.
+  ! rtl8159_firmware_current
+  apply_rtl8159_firmware
+  (( RTL8159_FW_CHANGED == 1 ))
+  rtl8159_firmware_current
+  # A distro copy appears: ours is removed and the initramfs flagged again.
+  : >"${RTL8159_FW}.zst"
+  ! rtl8159_firmware_current
+  apply_rtl8159_firmware
+  (( RTL8159_FW_CHANGED == 1 ))
+  [[ ! -e ${RTL8159_FW} ]]
+  rtl8159_firmware_current
+  apply_rtl8159_firmware
+  (( RTL8159_FW_CHANGED == 0 ))
+  # A plain file that is not ours is never removed.
+  printf 'other\n' >"${RTL8159_FW}"
+  apply_rtl8159_firmware
+  [[ -f ${RTL8159_FW} ]]
+  (( RTL8159_FW_CHANGED == 0 ))
+)
+
 test_strv_merge() (
   load_helpers "$1"
   [[ $(strv_merge "['a', 'old@x', 'b']" "old@x,gone@y" "['c']" a c d) == "['a', 'b', 'd']" ]]
@@ -277,6 +319,8 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   printf 'PASS %s enabled-extensions merge\n' "${script}"
   test_games_folder "${script}"
   printf 'PASS %s GNOME app-grid Games folder\n' "${script}"
+  test_rtl8159_firmware "${script}"
+  printf 'PASS %s RTL8159 firmware install and distro hand-off\n' "${script}"
 done
 test_pacman_statuses
 printf 'PASS pacman missing-package status handling\n'

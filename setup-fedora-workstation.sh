@@ -2419,6 +2419,64 @@ swap_dock_aliases() {
   fi
 }
 
+# Realtek RTL8159 10GbE USB (0bda:815a): r8152 (kernel 7.2+) requests
+# rtl_nic/rtl8159-1.fw, which linux-firmware does not ship yet; without it the
+# link flaps at 10G and settles at 1G. The vendored file is packed from
+# Realtek's GPL r8152.c v2.22.1 (provenance in
+# files/usr/lib/firmware/rtl_nic/README.md) and loads into PHY RAM on each
+# probe; nothing is flashed. Once the distro ships its own compressed copy,
+# ours (the plain name, which the kernel tries first) is removed.
+RTL8159_FW=/usr/lib/firmware/rtl_nic/rtl8159-1.fw
+RTL8159_FW_SHA256=b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856
+RTL8159_FW_CHANGED=0
+
+# rtl8159_distro_firmware: prints the distro's own rtl8159-1.fw.{xz,zst}.
+rtl8159_distro_firmware() {
+  local ext
+  for ext in xz zst; do
+    if [[ -e ${RTL8159_FW}.${ext} ]]; then
+      printf '%s\n' "${RTL8159_FW}.${ext}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# rtl8159_is_ours <file>: the file is the vendored firmware.
+rtl8159_is_ours() {
+  [[ -f $1 && ! -L $1 && $(sha256sum -- "$1" 2>/dev/null) == "${RTL8159_FW_SHA256} "* ]]
+}
+
+# apply_rtl8159_firmware: installs (or retires) the firmware; sets
+# RTL8159_FW_CHANGED when the initramfs needs rebuilding.
+apply_rtl8159_firmware() {
+  local distro
+  RTL8159_FW_CHANGED=0
+  if distro=$(rtl8159_distro_firmware); then
+    if rtl8159_is_ours "${RTL8159_FW}"; then
+      sudo rm -f -- "${RTL8159_FW}" || die "could not remove ${RTL8159_FW}"
+      RTL8159_FW_CHANGED=1
+      note "${RTL8159_FW}: removed (the distro now ships ${distro})"
+    else
+      note "RTL8159 firmware: provided by the distro (${distro})"
+    fi
+    return 0
+  fi
+  rtl8159_is_ours "${FILES}/usr/lib/firmware/rtl_nic/rtl8159-1.fw" \
+    || die "files/usr/lib/firmware/rtl_nic/rtl8159-1.fw does not match its pinned SHA-256"
+  put_file -s "${FILES}/usr/lib/firmware/rtl_nic/rtl8159-1.fw" /usr/lib/firmware/rtl_nic/rtl8159-1.fw
+  RTL8159_FW_CHANGED=${PUT_FILE_CHANGED}
+}
+
+# rtl8159_firmware_current: read-only mirror of apply_rtl8159_firmware.
+rtl8159_firmware_current() {
+  if rtl8159_distro_firmware >/dev/null; then
+    ! rtl8159_is_ours "${RTL8159_FW}"
+  else
+    rtl8159_is_ours "${RTL8159_FW}"
+  fi
+}
+
 # The app-grid Games folder (full, games and games-repo profiles) gathers
 # every launcher in the freedesktop Game category, whatever installed it:
 # game-packages, Flathub, or a package installed by hand. Dash to Dock cannot
@@ -3435,6 +3493,8 @@ print_plan() {
   printf 'PLAN: AIDE baseline over /etc, /usr/local, /root (initialized once; daily check timer)\n'
   printf 'PLAN: Wazuh agent from the disabled-by-default wazuh repo%s\n' \
     "$( if [[ -n ${WAZUH_MANAGER} ]]; then printf ', configured for %s and enabled' "${WAZUH_MANAGER}"; else printf '; left disabled (pass --wazuh-manager)'; fi )"
+  printf 'PLAN: RTL8159 10GbE USB firmware -> %s (SHA-256 checked; removed once the distro ships\n' "${RTL8159_FW}"
+  printf '      rtl8159-1.fw.xz/.zst); dracut --regenerate-all when it changes\n'
   printf 'PLAN: GNOME defaults (local.d keyfiles above) + Freon sensors rendered for this CPU/GPU\n'
   printf '      -> %s; %s from extensions.gnome.org (%s)\n' "${FREON_SENSORS_KEYFILE}" "${DING_UUID}" \
     "$( (( NO_UPGRADE )) && echo 'missing only' || echo 'newest for this GNOME Shell')"
@@ -3639,6 +3699,11 @@ check_state() {
       check_report DRIFT "file ${dst}"
     fi
   done
+  if rtl8159_firmware_current; then
+    check_report CURRENT "RTL8159 firmware ($(rtl8159_distro_firmware || printf '%s' "${RTL8159_FW}"))"
+  else
+    check_report DRIFT "RTL8159 firmware ${RTL8159_FW}: missing, different, or superseded by the distro's copy"
+  fi
   if freon_sensors_current; then
     check_report CURRENT "file ${FREON_SENSORS_KEYFILE} (rendered)"
   else
@@ -4068,6 +4133,15 @@ fi
 put_file -s "${FILES}/etc/systemd/zram-generator.conf" /etc/systemd/zram-generator.conf
 # The Arch-style colour prompt, hooked in through profile.d on Fedora
 put_file -s "${FILES}/etc/bash.bashrc" /etc/profile.d/01-arch-prompt.sh
+
+log "RTL8159 10GbE USB firmware"
+apply_rtl8159_firmware
+if (( RTL8159_FW_CHANGED )); then
+  # dracut includes the firmware of the modules it packs, so an initramfs
+  # that carries r8152 picks the change up.
+  sudo dracut --force --regenerate-all || die "dracut failed to regenerate the initramfs images"
+  note "initramfs images regenerated"
+fi
 
 #--- 9. Services ------------------------------------------------------------
 # Enabled only, not started: they come up on the next boot (starting gdm

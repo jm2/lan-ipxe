@@ -972,6 +972,64 @@ swap_dock_aliases() {
   fi
 }
 
+# Realtek RTL8159 10GbE USB (0bda:815a): r8152 (kernel 7.2+) requests
+# rtl_nic/rtl8159-1.fw, which linux-firmware does not ship yet; without it the
+# link flaps at 10G and settles at 1G. The vendored file is packed from
+# Realtek's GPL r8152.c v2.22.1 (provenance in
+# files/usr/lib/firmware/rtl_nic/README.md) and loads into PHY RAM on each
+# probe; nothing is flashed. Once the distro ships its own compressed copy,
+# ours (the plain name, which the kernel tries first) is removed.
+RTL8159_FW=/usr/lib/firmware/rtl_nic/rtl8159-1.fw
+RTL8159_FW_SHA256=b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856
+RTL8159_FW_CHANGED=0
+
+# rtl8159_distro_firmware: prints the distro's own rtl8159-1.fw.{xz,zst}.
+rtl8159_distro_firmware() {
+  local ext
+  for ext in xz zst; do
+    if [[ -e ${RTL8159_FW}.${ext} ]]; then
+      printf '%s\n' "${RTL8159_FW}.${ext}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# rtl8159_is_ours <file>: the file is the vendored firmware.
+rtl8159_is_ours() {
+  [[ -f $1 && ! -L $1 && $(sha256sum -- "$1" 2>/dev/null) == "${RTL8159_FW_SHA256} "* ]]
+}
+
+# apply_rtl8159_firmware: installs (or retires) the firmware; sets
+# RTL8159_FW_CHANGED when the initramfs needs rebuilding.
+apply_rtl8159_firmware() {
+  local distro
+  RTL8159_FW_CHANGED=0
+  if distro=$(rtl8159_distro_firmware); then
+    if rtl8159_is_ours "${RTL8159_FW}"; then
+      sudo rm -f -- "${RTL8159_FW}" || die "could not remove ${RTL8159_FW}"
+      RTL8159_FW_CHANGED=1
+      note "${RTL8159_FW}: removed (the distro now ships ${distro})"
+    else
+      note "RTL8159 firmware: provided by the distro (${distro})"
+    fi
+    return 0
+  fi
+  rtl8159_is_ours "${FILES}/usr/lib/firmware/rtl_nic/rtl8159-1.fw" \
+    || die "files/usr/lib/firmware/rtl_nic/rtl8159-1.fw does not match its pinned SHA-256"
+  put_file -s "${FILES}/usr/lib/firmware/rtl_nic/rtl8159-1.fw" /usr/lib/firmware/rtl_nic/rtl8159-1.fw
+  RTL8159_FW_CHANGED=${PUT_FILE_CHANGED}
+}
+
+# rtl8159_firmware_current: read-only mirror of apply_rtl8159_firmware.
+rtl8159_firmware_current() {
+  if rtl8159_distro_firmware >/dev/null; then
+    ! rtl8159_is_ours "${RTL8159_FW}"
+  else
+    rtl8159_is_ours "${RTL8159_FW}"
+  fi
+}
+
 # The app-grid Games folder (full, games and games-repo profiles) gathers
 # every launcher in the freedesktop Game category, whatever installed it:
 # game-packages, Flathub, or a package installed by hand. Dash to Dock cannot
@@ -3099,6 +3157,11 @@ run_check() {
   if [[ -f ${HOME}/.config/monitors.xml ]]; then
     check_managed_file root "${HOME}/.config/monitors.xml" /etc/xdg/monitors.xml 0644
   fi
+  if rtl8159_firmware_current; then
+    report CURRENT "RTL8159 firmware ($(rtl8159_distro_firmware || printf '%s' "${RTL8159_FW}"))"
+  else
+    report DRIFT "RTL8159 firmware ${RTL8159_FW}: missing, different, or superseded by the distro's copy"
+  fi
   if freon_sensors_current; then
     report CURRENT "${FREON_SENSORS_KEYFILE} (rendered)"
   else
@@ -3173,7 +3236,9 @@ print_plan() {
   done
   printf '  ~/.config/monitors.xml -> /etc/xdg/monitors.xml (if present)\n'
   printf 'PLAN: en_US.UTF-8 in /etc/locale.gen + locale-gen; /usr/bin/vi -> vim\n'
-  printf 'PLAN: dracut images regenerated/validated when boot packages change; remove mkinitcpio; grub-mkconfig when needed\n'
+  printf 'PLAN: RTL8159 10GbE USB firmware -> %s (SHA-256 checked; removed once the distro ships\n' "${RTL8159_FW}"
+  printf '      rtl8159-1.fw.xz/.zst)\n'
+  printf 'PLAN: dracut images regenerated/validated when boot packages or the RTL8159 firmware change; remove mkinitcpio; grub-mkconfig when needed\n'
   printf 'PLAN: enable services:\n'
   for package in "${SERVICES[@]}"; do
     printf '  %s\n' "${package}"
@@ -3411,6 +3476,9 @@ put_file -s "${FILES}/etc/systemd/zram-generator.conf" /etc/systemd/zram-generat
 put_file -s "${FILES}/etc/cron.daily/pacman-update" /etc/cron.daily/pacman-update 0755
 ensure_symlink -s /usr/bin/vim /usr/bin/vi
 
+log "RTL8159 10GbE USB firmware"
+apply_rtl8159_firmware
+
 #--- 4. dracut / mkinitcpio / GRUB ------------------------------------------
 # Installing dracut alone does not trigger its ALPM hook for kernels that were
 # already installed. Rebuild and validate every exact Arch image before the old
@@ -3423,6 +3491,8 @@ BOOT_STATE_AFTER=$(boot_package_state)
 DRACUT_REBUILD=0
 [[ ${BOOT_STATE_BEFORE} == "${BOOT_STATE_AFTER}" ]] || DRACUT_REBUILD=1
 pacman -Q mkinitcpio &>/dev/null && DRACUT_REBUILD=1
+# dracut includes the firmware of the modules it packs (r8152 among them).
+(( RTL8159_FW_CHANGED )) && DRACUT_REBUILD=1
 
 kernel_count=0
 for pkgbase_file in /usr/lib/modules/*/pkgbase; do

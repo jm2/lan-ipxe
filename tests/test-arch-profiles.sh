@@ -108,7 +108,8 @@ test_profile_selection() (
     ! array_contains "${package}" "${PKGS_OFFICIAL[@]}" "${PKGS_AUR[@]}" \
       || fail "a profile still requests ${package}"
   done
-  ! grep -qi r8152 "${SCRIPT}" || fail 'Arch setup still references r8152'
+  # The in-kernel r8152 is used; the out-of-tree DKMS driver stays retired.
+  ! grep -qi r8152-dkms "${SCRIPT}" || fail 'Arch setup still references r8152-dkms'
 )
 
 test_managed_files_are_applied() (
@@ -177,6 +178,8 @@ test_check_exit_codes() (
   # The rendered Freon keyfile reads the host's sensors; covered by the
   # workstation helper tests.
   freon_sensors_current() { return 0; }
+  rtl8159_firmware_current() { return 0; }
+  rtl8159_distro_firmware() { return 1; }
   RUSTUP_HOME=${TEST_ROOT}/rustup
   mkdir -p "${RUSTUP_HOME}/toolchains/${RUST_TOOLCHAIN}/lib/rustlib"
   printf 'default_toolchain = "stable-x86_64-unknown-linux-gnu"\n' >"${RUSTUP_HOME}/settings.toml"
@@ -705,7 +708,7 @@ test_game_repo_install
 printf 'PASS Arch game-packages installs, AUR replacement and off-LAN AUR fallback\n'
 printf 'PASS Arch game-packages repository: every profile, pinned key, LAN-only include\n'
 test_profile_selection
-printf 'PASS Arch core/full package selection (games/media full-only, rustup, no r8152)\n'
+printf 'PASS Arch core/full package selection (games/media full-only, rustup, no r8152-dkms)\n'
 test_managed_files_are_applied
 printf 'PASS Arch managed-file list matches apply-time put_file calls\n'
 test_dry_run_is_offline

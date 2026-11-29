@@ -359,9 +359,21 @@ mkdir -p "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants"
 ln -sf ../configure-desktop.service "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants/configure-desktop.service"
 ln -sf /usr/lib/systemd/system/haveged.service "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants/haveged.service"
 
+# --- RTL8159 10GbE USB firmware ---
+# r8152 requests rtl_nic/rtl8159-1.fw, which linux-firmware does not ship yet;
+# without it the adapter flaps and settles at 1G. PXE boots fetch the root
+# from inside the initramfs, so the firmware goes into the image and, through
+# FILES below, into the initramfs. Provenance: files/usr/lib/firmware/rtl_nic/.
+RTL8159_FW_SRC="$BASE_DIR/files/usr/lib/firmware/rtl_nic/rtl8159-1.fw"
+RTL8159_FW_SHA256=b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856
+[ "$(sha256sum "$RTL8159_FW_SRC" | cut -d' ' -f1)" = "$RTL8159_FW_SHA256" ] \
+    || { echo "[-] $RTL8159_FW_SRC does not match its pinned SHA-256"; exit 1; }
+install -D -m 0644 "$RTL8159_FW_SRC" "$PROFILE_DIR/airootfs/usr/lib/firmware/rtl_nic/rtl8159-1.fw"
+
 # --- mkinitcpio.conf (Modules/Hooks) ---
 mkdir -p "$PROFILE_DIR/airootfs/etc/mkinitcpio.conf.d"
 cat > "$PROFILE_DIR/airootfs/etc/mkinitcpio.conf.d/archiso.conf" <<EOF
+FILES=(/usr/lib/firmware/rtl_nic/rtl8159-1.fw)
 HOOKS=(base udev microcode modconf kms memdisk archiso archiso_loop_mnt archiso_pxe_common archiso_pxe_nbd archiso_pxe_http archiso_pxe_nfs block filesystems keyboard)
 COMPRESSION="zstd"
 COMPRESSION_OPTIONS=()

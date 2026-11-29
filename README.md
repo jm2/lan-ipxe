@@ -257,6 +257,18 @@ with the metalink cleared (`/etc/dnf/repos.override.d/80-rcac-mirror.repo`, the 
 equivalent of `dnf config-manager setopt`), and Arch's `/etc/pacman.d/mirrorlist` lists
 only `https://plug-mirror.rcac.purdue.edu/archlinux/$repo/os/$arch`.
 
+Every Fedora and Arch workstation profile also installs `rtl8159-1.fw` for the Realtek RTL8159
+10GbE USB adapter (`0bda:815a`) to `/usr/lib/firmware/rtl_nic/`. The in-kernel `r8152` driver
+(kernel 7.2 and later) requests it, but linux-firmware doesn't ship it yet. Without it, the link
+flaps at 10G and settles at 1G. The file is vendored in `files/usr/lib/firmware/rtl_nic/`, packed
+from Realtek's GPL driver v2.22.1. Its provenance and rebuild steps are in the README there. The
+scripts check its SHA-256 before installing it and rebuild the dracut images when it changes. Once
+the distro ships its own `rtl8159-1.fw.xz`/`.zst`, they remove their copy. `build_archiso.sh` adds
+it to the Arch netboot image and its initramfs, which fetches the root over the network. The patch
+is loaded into the adapter's PHY RAM at every probe and nothing is flashed, so deleting the file
+(and rebuilding the initramfs) reverts it. Check it with `ethtool -i <iface>`
+(`firmware-version: rtl8159-1 v2.22.1 2026/06/03`) and `ethtool <iface>` (`Speed: 10000Mb/s`).
+
 On GNOME (Fedora and Arch), full, games and games-repo runs add a **Games** folder to
 the app grid, the counterpart of the macOS Dock's Games folder. It is defined in
 `/etc/dconf/db/local.d/30-games-folder` and gathers every launcher in the freedesktop
