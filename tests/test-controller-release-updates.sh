@@ -576,6 +576,61 @@ test_error_handling_and_pipeline_safety() {
   fi
 }
 
+test_rcac_rocky_mirror() (
+  local dir=${TEST_ROOT}/rocky-mirror repo extras
+  mkdir -p "${dir}"
+  # Excerpts of rocky-repos 10.3's rocky.repo and rocky-extras.repo.
+  cat >"${dir}/rocky.repo" <<'REPO'
+[baseos]
+name=Rocky Linux $releasever - BaseOS
+mirrorlist=https://mirrors.rockylinux.org/mirrorlist?arch=$basearch&repo=BaseOS-$releasever$rltype
+#baseurl=http://dl.rockylinux.org/$contentdir/$releasever/BaseOS/$basearch/os/
+enabled=1
+
+[baseos-debuginfo]
+mirrorlist=https://mirrors.rockylinux.org/mirrorlist?arch=$basearch&repo=BaseOS-$releasever-debug$rltype
+#baseurl=http://dl.rockylinux.org/$contentdir/$releasever/BaseOS/$basearch/debug/tree/
+enabled=0
+
+[appstream]
+mirrorlist=https://mirrors.rockylinux.org/mirrorlist?arch=$basearch&repo=AppStream-$releasever$rltype
+#baseurl=http://dl.rockylinux.org/$contentdir/$releasever/AppStream/$basearch/os/
+enabled=1
+REPO
+  cat >"${dir}/rocky-extras.repo" <<'REPO'
+[extras]
+mirrorlist=https://mirrors.rockylinux.org/mirrorlist?arch=$basearch&repo=extras-$releasever$rltype
+#baseurl=http://dl.rockylinux.org/$contentdir/$releasever/extras/$basearch/os/
+enabled=1
+REPO
+  repo=$(rcac_rocky_repo_text <"${dir}/rocky.repo")
+  grep -Fxq 'baseurl=https://plug-mirror.rcac.purdue.edu/rocky/$releasever/BaseOS/$basearch/os/' <<<"${repo}" \
+    || fail 'baseos does not use the RCAC mirror'
+  grep -Fxq 'baseurl=https://plug-mirror.rcac.purdue.edu/rocky/$releasever/AppStream/$basearch/os/' <<<"${repo}" \
+    || fail 'appstream does not use the RCAC mirror'
+  [[ $(grep -c '^mirrorlist=' <<<"${repo}") == 1 ]] || fail 'only the unmanaged debuginfo mirrorlist stays active'
+  grep -Fxq '#baseurl=http://dl.rockylinux.org/$contentdir/$releasever/BaseOS/$basearch/debug/tree/' <<<"${repo}" \
+    || fail 'an unmanaged section was changed'
+  [[ $(rcac_rocky_repo_text <<<"${repo}") == "${repo}" ]] || fail 'the RCAC rewrite is not idempotent'
+  extras=$(rcac_rocky_repo_text <"${dir}/rocky-extras.repo")
+  grep -Fxq 'baseurl=https://plug-mirror.rcac.purdue.edu/rocky/$releasever/extras/$basearch/os/' <<<"${extras}" \
+    || fail 'extras does not use the RCAC mirror'
+  ! grep -q '^mirrorlist=' <<<"${extras}" || fail 'the extras mirrorlist stays active'
+
+  # Applied to Rocky's files only, before the first dnf call.
+  # shellcheck disable=SC2034 # read by the sourced use_rcac_rocky_mirror
+  RCAC_ROCKY_REPO_FILES=("${dir}/rocky.repo" "${dir}/rocky-extras.repo")
+  dry_path() { printf '%s\n' "$1"; }
+  ID=almalinux use_rcac_rocky_mirror
+  grep -q '^mirrorlist=.*BaseOS-\$releasever\$rltype$' "${dir}/rocky.repo" || fail 'a non-Rocky EL10 had its repositories changed'
+  ID=rocky use_rcac_rocky_mirror
+  [[ $(<"${dir}/rocky.repo") == "${repo}" && $(<"${dir}/rocky-extras.repo") == "${extras}" ]] \
+    || fail 'Rocky repo files were not rewritten'
+  awk '/^use_rcac_rocky_mirror$/ { mirror = NR } /^dnf -y upgrade --refresh$/ { upgrade = NR; exit }
+       END { exit !(mirror && upgrade && mirror < upgrade) }' "${CONTROLLER}" \
+    || fail 'the RCAC mirror is not set before the first dnf upgrade'
+)
+
 test_valid_metadata
 printf 'PASS official UniFi OS metadata selection\n'
 test_invalid_metadata
@@ -604,3 +659,5 @@ test_new_behaviors_static_wiring
 printf 'PASS new behavior static wiring and ordering\n'
 test_error_handling_and_pipeline_safety
 printf 'PASS error reporting trap and pipeline safety\n'
+test_rcac_rocky_mirror
+printf 'PASS Rocky repositories use the RCAC mirror\n'

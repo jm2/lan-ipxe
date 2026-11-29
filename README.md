@@ -513,6 +513,11 @@ dnsmasq LAN resolver (DNS only, never DHCP). The resolver uses the HaGeZi Pro bl
 over IPv4 and IPv6. The script is self-contained: it writes every helper and unit itself, and it is idempotent. Run
 `--help` to see the component flags.
 
+Before its first `dnf` call on Rocky Linux, the script points the `baseos`, `appstream` and `extras` repositories at
+Purdue's RCAC mirror (`https://plug-mirror.rcac.purdue.edu/rocky/$releasever/...`) and comments out their mirrorlists.
+Rocky 10 still ships dnf 4, which has no `repos.override.d`, so it edits `/etc/yum.repos.d/rocky.repo` and
+`rocky-extras.repo` in place; `rocky-repos` updates then arrive as `.rpmnew`. Other EL10 systems keep their mirrors.
+
 #### Dry run (`--dry-run`)
 
 `--dry-run` (or `DRY_RUN=1`) takes the same flags as a real run and walks every step against the live host without

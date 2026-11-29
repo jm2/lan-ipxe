@@ -538,6 +538,53 @@ prune_dangling_images() {
   podman image prune --force >/dev/null \
     || die "Could not prune unused dangling container images"
 }
+# Rocky's BaseOS, AppStream and extras repositories come from Purdue's RCAC
+# mirror instead of the mirrorlist (the Rocky equivalent of the Fedora
+# workstation's fedora/updates baseurl override). Rocky 10's dnf 4 has no
+# repos.override.d, so the vendor repo files are edited in place; they are
+# %config(noreplace), so rocky-repos updates arrive as .rpmnew.
+RCAC_ROCKY_BASEURL='https://plug-mirror.rcac.purdue.edu/rocky'
+RCAC_ROCKY_REPOS=(baseos appstream extras)
+RCAC_ROCKY_REPO_FILES=(/etc/yum.repos.d/rocky.repo /etc/yum.repos.d/rocky-extras.repo)
+
+# rcac_rocky_repo_text: a Rocky repo file (stdin) with every listed section's
+# mirrorlist commented out and its baseurl (commented or not) pointed at the
+# RCAC mirror, keeping the path after $releasever/. Idempotent.
+rcac_rocky_repo_text() {
+  awk -v base="${RCAC_ROCKY_BASEURL}" -v repos=" ${RCAC_ROCKY_REPOS[*]} " '
+    /^\[/ { section = $0; gsub(/[][[:space:]]/, "", section); managed = index(repos, " " section " ") > 0 }
+    managed && /^[[:space:]]*mirrorlist[[:space:]]*=/ { sub(/^[[:space:]]*/, ""); print "#" $0; next }
+    managed && /^[[:space:]]*#?[[:space:]]*baseurl[[:space:]]*=/ && index($0, "$releasever/") {
+      print "baseurl=" base "/$releasever/" substr($0, index($0, "$releasever/") + 12); next
+    }
+    { print }
+  '
+}
+
+# use_rcac_rocky_mirror: applies rcac_rocky_repo_text to Rocky's repo files
+# before the first dnf call. Other EL10 systems keep their repositories.
+use_rcac_rocky_mirror() {
+  local file current wanted
+  if [[ ${ID:-} != rocky ]]; then
+    log "Repositories: ${PRETTY_NAME:-EL10} is not Rocky Linux; its mirrors are left alone"
+    return 0
+  fi
+  for file in "${RCAC_ROCKY_REPO_FILES[@]}"; do
+    if [[ ! -f $(dry_path "${file}") ]]; then
+      warn "${file} is missing; its repositories keep their configured mirrors"
+      continue
+    fi
+    current=$(<"$(dry_path "${file}")")
+    wanted=$(rcac_rocky_repo_text <<<"${current}")
+    if [[ ${wanted} == "${current}" ]]; then
+      log "${file}: Purdue RCAC mirror already set"
+    else
+      printf '%s\n' "${wanted}" | atomic_write_file "${file}" 0644 \
+        || die "Could not point ${file} at the RCAC mirror"
+      log "${file}: ${RCAC_ROCKY_REPOS[*]} now use ${RCAC_ROCKY_BASEURL} (mirrorlist off)"
+    fi
+  done
+}
 #--- End release-update helpers ---------------------------------------------
 
 #--- Lancache DNS helpers (sourceable by focused tests) ----------------------
@@ -1451,6 +1498,7 @@ BASE_PACKAGES=(
   e2fsprogs firewalld git iperf3 jq nano net-tools NetworkManager-wifi openssl
   passt pciutils podman rsync slirp4netns udisks2 usbutils vim-enhanced wget
 )
+use_rcac_rocky_mirror
 log "Applying available Rocky package updates"
 dnf -y upgrade --refresh
 log "Installing Rocky/EL10 baseline and container prerequisites"
