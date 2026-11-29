@@ -468,6 +468,7 @@ MANAGED_FILES=(
   "root|grub|/etc/default/grub|0644"
   "root|etc/bash.bashrc|/etc/bash.bashrc|0644"
   "root|etc/locale.conf|/etc/locale.conf|0644"
+  "root|etc/pacman.d/mirrorlist|/etc/pacman.d/mirrorlist|0644"
   "root|etc/sysctl.d/99-inotify.conf|/etc/sysctl.d/99-inotify.conf|0644"
   "root|etc/systemd/zram-generator.conf|/etc/systemd/zram-generator.conf|0644"
   "root|etc/cron.daily/pacman-update|/etc/cron.daily/pacman-update|0755"
@@ -1248,6 +1249,7 @@ games_space_summary() {
 # list depends on the repository and the disk, so it is decided at apply time.
 print_games_repo_plan_lines() {
   printf 'PLAN: standalone; nothing from the core or full profiles is installed or configured\n'
+  printf 'PLAN: pacman mirror: the RCAC mirror -> %s\n' "${RCAC_MIRRORLIST}"
   printf 'PLAN: enable [multilib] in /etc/pacman.conf if disabled (backup /etc/pacman.conf.pre-workstation)\n'
   printf 'PLAN: game-packages repository: trust key %s (pacman-key --add/--lsign-key), install %s and its NetworkManager dispatcher hook, append "%s" to /etc/pacman.conf\n' \
     "${GAME_PACKAGES_KEY_FPR}" "${GAME_PACKAGES_TOGGLE}" "${GAME_PACKAGES_INCLUDE}"
@@ -1279,10 +1281,22 @@ print_games_plan() {
 
 # run_games_check: read-only state of the games profile against the existing
 # sync database (no sudo or network). Exit 0 converged, 2 drift.
+# Purdue's RCAC mirror, the one the Fedora workstation uses. Every profile
+# installs it before its first sync, so no run starts on a slow mirror.
+RCAC_MIRRORLIST=/etc/pacman.d/mirrorlist
+apply_rcac_mirror() {
+  put_file -s "${FILES}/etc/pacman.d/mirrorlist" /etc/pacman.d/mirrorlist
+}
+
 # check_games_repo: --check of the repository setup shared by games and
 # games-repo.
 check_games_repo() {
   local repo_list
+  if cmp -s -- "${FILES}/etc/pacman.d/mirrorlist" "${RCAC_MIRRORLIST}"; then
+    report CURRENT "${RCAC_MIRRORLIST}"
+  else
+    report DRIFT "${RCAC_MIRRORLIST}: missing or differs from files/"
+  fi
   repo_list=$(pacman-conf --repo-list 2>/dev/null) || die "could not read /etc/pacman.conf"
   if grep -qx multilib <<<"${repo_list}"; then
     report CURRENT "[multilib]: enabled"
@@ -1498,6 +1512,7 @@ run_games_repo_apply() {
   log "Profile: games-repo$( (( NO_UPGRADE )) && printf ' (--no-upgrade)' )"
   log "Authenticating sudo"
   sudo -v || die "sudo authentication failed"
+  apply_rcac_mirror
   ensure_multilib 1
   ensure_game_packages_repo
   if (( NO_UPGRADE )); then
@@ -1516,6 +1531,7 @@ run_games_apply() {
   log "Authenticating sudo"
   sudo -v || die "sudo authentication failed"
   games_sudo_keepalive
+  apply_rcac_mirror
   ensure_multilib 1
   ensure_game_packages_repo
   grep -q '^\[game-packages\]' "${GAME_PACKAGES_CONF}" \
@@ -3283,6 +3299,9 @@ command -v sudo >/dev/null || die "sudo is required."
 log "Profile: ${PROFILE}$( (( NO_UPGRADE )) && printf ' (--no-upgrade)' )"
 log "Authenticating sudo"
 sudo -v || die "sudo authentication failed"
+
+log "Arch mirror"
+apply_rcac_mirror
 
 log "Retired workstation packages"
 purge_legacy_antigravity_arch

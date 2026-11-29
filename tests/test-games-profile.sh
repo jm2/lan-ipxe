@@ -253,14 +253,15 @@ test_games_repo_apply() {
         ensure_game_packages_repo() { printf 'repo\n' >>"${log}"; GAME_PACKAGES_REACHABLE=0; }
         command() { [[ $1 == -v ]] && return 0; builtin command "$@"; }
         setup_games_folder() { printf 'games-folder\n' >>"${log}"; }
+        apply_rcac_mirror() { printf 'mirror\n' >>"${log}"; }
         for fn in select_games install_games apply_games_firewall games_sudo_keepalive; do
           eval "${fn}() { fail '${script}: games-repo ran ${fn}'; }"
         done
         run_games_repo_apply >/dev/null
         case ${script}:${no_upgrade} in
-          setup-arch*:0) want='sudo -v|multilib 1|repo|sudo pacman -Syu --noconfirm|games-folder|' ;;
-          setup-arch*:1) want='sudo -v|multilib 1|repo|games-folder|' ;;
-          setup-fedora*) want='sudo -v|repo|games-folder|' ;;
+          setup-arch*:0) want='sudo -v|mirror|multilib 1|repo|sudo pacman -Syu --noconfirm|games-folder|' ;;
+          setup-arch*:1) want='sudo -v|mirror|multilib 1|repo|games-folder|' ;;
+          setup-fedora*) want='sudo -v|mirror|repo|games-folder|' ;;
         esac
         [[ $(tr '\n' '|' <"${log}") == "${want}" ]] \
           || fail "${script} (--no-upgrade=${no_upgrade}): games-repo steps (got: $(tr '\n' '|' <"${log}"))"
@@ -325,6 +326,7 @@ test_dry_runs() {
       || fail "${script} games-repo dry run sets up the pinned game-packages repository"
     grep -q 'no games and no firewalld policy' <<<"${out}" || fail "${script} games-repo dry run installs no games"
     grep -q 'GNOME app-grid Games folder' <<<"${out}" || fail "${script} games-repo dry run adds the Games folder"
+    grep -q 'RCAC mirror' <<<"${out}" || fail "${script} games-repo dry run sets the RCAC mirror"
     ! grep -Eqi 'GOG, Steam|/opt filesystem|stop unless|rustup|antigravity|clamav' <<<"${out}" \
       || fail "${script} games-repo dry run goes beyond the repository setup"
   done

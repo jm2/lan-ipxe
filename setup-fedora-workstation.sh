@@ -2777,6 +2777,7 @@ games_space_summary() {
 # list depends on the repository and the disk, so it is decided at apply time.
 print_games_repo_plan_lines() {
   printf 'PLAN: standalone; nothing from the core or full profiles is installed or configured\n'
+  printf 'PLAN: Fedora and updates from the RCAC mirror (no metalink) -> %s\n' "${RCAC_MIRROR_FILE}"
   printf 'PLAN: game-packages repository: pinned key %s, %s; import its metadata key\n' \
     "${GAME_PACKAGES_KEY_FINGERPRINT}" /etc/yum.repos.d/game-packages.repo
   printf 'PLAN: GNOME app-grid Games folder (every launcher in the Game category) -> %s;\n' "${GAMES_FOLDER_KEYFILE}"
@@ -2808,6 +2809,11 @@ print_games_repo_plan() {
 # check_games_repo: --check of the repository setup shared by games and
 # games-repo.
 check_games_repo() {
+  if cmp -s -- "${FILES}/etc/dnf/repos.override.d/80-rcac-mirror.repo" "${RCAC_MIRROR_FILE}"; then
+    check_report CURRENT "${RCAC_MIRROR_FILE}"
+  else
+    check_report DRIFT "${RCAC_MIRROR_FILE}: missing or differs from files/"
+  fi
   if [[ -f /etc/yum.repos.d/game-packages.repo && ! -L /etc/yum.repos.d/game-packages.repo ]] \
      && [[ $(<"${FILES}/etc/yum.repos.d/game-packages.repo") == "$(</etc/yum.repos.d/game-packages.repo)" ]]; then
     check_report CURRENT "/etc/yum.repos.d/game-packages.repo"
@@ -3056,6 +3062,8 @@ games_clear_downloads() {
 # the tools ensure_game_packages_repo needs, then the repository itself.
 setup_games_repo() {
   local prereqs=()
+  log "Fedora mirror"
+  apply_rcac_mirror
   command -v gpg >/dev/null || prereqs+=(gnupg2)
   command -v curl >/dev/null || prereqs+=(curl-minimal)
   if (( ${#prereqs[@]} )); then
@@ -3064,6 +3072,16 @@ setup_games_repo() {
   fi
   log "game-packages repository (LAN)"
   ensure_game_packages_repo
+}
+
+# Fedora and updates come from Purdue's RCAC mirror instead of the metalink
+# mirror list (dnf config-manager setopt fedora.baseurl=... fedora.metalink=
+# updates.baseurl=... updates.metalink=, as a managed override drop-in). Every
+# profile installs it before its first dnf call, so no run starts on a slow
+# metalink-picked mirror.
+RCAC_MIRROR_FILE=/etc/dnf/repos.override.d/80-rcac-mirror.repo
+apply_rcac_mirror() {
+  put_file -s "${FILES}/etc/dnf/repos.override.d/80-rcac-mirror.repo" /etc/dnf/repos.override.d/80-rcac-mirror.repo
 }
 
 # setup_games_folder: the app-grid Games folder for the games and games-repo
@@ -3292,6 +3310,7 @@ select_profile() {
   # render_clamd_config, render_lan_zone, and configure_wazuh_agent instead.
   MANAGED_FILES=(
     "etc/yum.repos.d/vscode.repo|/etc/yum.repos.d/vscode.repo"
+    "etc/dnf/repos.override.d/80-rcac-mirror.repo|/etc/dnf/repos.override.d/80-rcac-mirror.repo"
     "etc/dnf/repos.override.d/80-google-chrome.repo|/etc/dnf/repos.override.d/80-google-chrome.repo"
     "etc/yum.repos.d/charm.repo|/etc/yum.repos.d/charm.repo"
     "etc/yum.repos.d/wazuh.repo|/etc/yum.repos.d/wazuh.repo"
@@ -3778,6 +3797,9 @@ sudo -v || die "sudo authentication failed"
 # (./setup ... | tee log) after the script has finished
 ( while kill -0 "$$" 2>/dev/null; do sudo -n true || true; sleep 50; done ) >/dev/null 2>&1 &
 SUDO_KEEPALIVE=$!
+
+log "Fedora mirror"
+apply_rcac_mirror
 
 # copr and config-manager live in dnf5-plugins; gpg verifies published key
 # fingerprints. Fedora Minimal normally supplies curl-minimal, but bootstrap it

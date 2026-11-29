@@ -1,0 +1,11 @@
+# Installed by setup-fedora-workstation.sh: Fedora's base and updates
+# repositories from Purdue's RCAC mirror instead of the metalink mirror
+# list (the equivalent of dnf config-manager setopt fedora.baseurl=...
+# fedora.metalink= updates.baseurl=... updates.metalink=).
+[fedora]
+baseurl=https://plug-mirror.rcac.purdue.edu/fedora/fedora/linux/releases/$releasever/Everything/$basearch/os/
+metalink=
+
+[updates]
+baseurl=https://plug-mirror.rcac.purdue.edu/fedora/fedora/linux/updates/$releasever/Everything/$basearch/
+metalink=

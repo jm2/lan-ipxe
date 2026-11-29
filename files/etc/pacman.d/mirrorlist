@@ -1,0 +1,4 @@
+# Installed by setup-arch-workstation.sh: Purdue's RCAC mirror, the same
+# mirror the Fedora workstation uses. pacman-mirrorlist updates arrive as
+# mirrorlist.pacnew and leave this file alone.
+Server = https://plug-mirror.rcac.purdue.edu/archlinux/$repo/os/$arch

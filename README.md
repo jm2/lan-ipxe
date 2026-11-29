@@ -250,6 +250,12 @@ for software with its own COPR. Fedora and Arch also install Switchworks, the co
 `switchworks-x86_64.pkg.tar.zst` asset of its latest GitHub release, verified against
 the release's published SHA-256 and installed with `pacman -U`). Fedora and Arch also install Cockpit with file management, package
 updates, Podman containers, and storage/LVM support, and start `cockpit.socket` for access at `https://localhost:9090`.
+Before their first `dnf` or `pacman` call, every Fedora and Arch workstation profile
+(games and games-repo included) points the distro repositories at Purdue's RCAC mirror:
+Fedora's `fedora` and `updates` repositories get `plug-mirror.rcac.purdue.edu` base URLs
+with the metalink cleared (`/etc/dnf/repos.override.d/80-rcac-mirror.repo`, the managed
+equivalent of `dnf config-manager setopt`), and Arch's `/etc/pacman.d/mirrorlist` lists
+only `https://plug-mirror.rcac.purdue.edu/archlinux/$repo/os/$arch`.
 
 On GNOME (Fedora and Arch), full, games and games-repo runs add a **Games** folder to
 the app grid, the counterpart of the macOS Dock's Games folder. It is defined in
