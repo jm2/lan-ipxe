@@ -19,8 +19,8 @@ if ($parseErrors.Count) {
 $tokens.Count | Out-Null
 
 foreach ($assignmentName in @('WingetPackages', 'WingetFullPackages', 'WingetFullStorePackages', 'WingetStorePackageNames', 'WingetLegacyPackages', 'WingetPresenceOnlyPackages',
-                              'RustComponents', 'ReleaseApps', 'ReleaseAppInstallerArgs', 'PowerShellRepo', 'PowerShellMetadataUrl', 'PowerShellMsiProperties', 'PowerShellMsiLog', 'MsiOkCodes', 'MsiRebootCodes', 'MsiBusyCode', 'MsiBusyAttempts', 'MsiBusyRetrySeconds', 'WingetOkCodes', 'WingetNoChangeCodes', 'WingetRebootCodes', 'WingetDeferredCodes', 'WingetRemoveOkCodes', 'WingetUserScopeElevatedCode', 'WingetSelfUpdatingCode', 'WingetLaunchAttempts', 'WingetLaunchRetrySeconds', 'WingetInstallTechMismatchCode', 'WingetUninstallWaitSeconds', 'WingetUninstallPollSeconds', 'NativeCliTools', 'WingetPackageArgs', 'GooGetGitHubRepo', 'GooGetPatchedRepo', 'GooGetPatchedCommit', 'GooGetPatchedPulls', 'GooGetRepoName', 'GooGetRepoUrl', 'GooGetRetiredRepos', 'GooGetAclTrustedSids', 'GooGetPackages', 'GooGetFullPackages', 'GooGetProbeTimeoutSeconds',
-                              'GamesExcludePattern', 'GamesReservePercent', 'GamesSizeFactor', 'GamesBootstrapWingetPackages', 'VentoyRepo', 'VentoyMarkerName',
+                              'RustComponents', 'ReleaseApps', 'ReleaseAppInstallerArgs', 'PowerShellRepo', 'PowerShellMetadataUrl', 'PowerShellMsiProperties', 'PowerShellMsiLog', 'MsiOkCodes', 'MsiRebootCodes', 'MsiBusyCode', 'MsiBusyAttempts', 'MsiBusyRetrySeconds', 'WingetOkCodes', 'WingetNoChangeCodes', 'WingetRebootCodes', 'WingetDeferredCodes', 'WingetRemoveOkCodes', 'WingetUserScopeElevatedCode', 'WingetSelfUpdatingCode', 'WingetLaunchAttempts', 'WingetLaunchRetrySeconds', 'WingetInstallTechMismatchCode', 'WingetUninstallWaitSeconds', 'WingetUninstallPollSeconds', 'NativeCliTools', 'WingetPackageArgs', 'GooGetReleaseRepo', 'GooGetReleaseTag', 'GooGetReleaseVersion', 'GooGetReleaseZips', 'GooGetRepoName', 'GooGetRepoUrl', 'GooGetRetiredRepos', 'GooGetAclTrustedSids', 'GooGetPackages', 'GooGetFullPackages', 'GooGetProbeTimeoutSeconds',
+                              'GamesExcludePattern', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
                               'DesktopGamesFolderName', 'DesktopGamesMarkerName', 'DesktopGamesMenuPattern', 'DesktopGamesExcludePatterns', 'DesktopGamesWingetShortcuts')) {
     $assignmentAst = $ast.Find({
         param($node)
@@ -34,7 +34,7 @@ foreach ($assignmentName in @('WingetPackages', 'WingetFullPackages', 'WingetFul
 foreach ($functionName in @('Write-Note', 'Invoke-Winget', 'Invoke-WingetUninstall', 'Get-WingetPackageArgument', 'Get-WingetArpEntry', 'Test-NsisExecutable', 'Remove-WingetPackageForReinstall', 'Wait-WingetPackageRemoved', 'Split-UninstallCommand', 'Invoke-UninstallCommand', 'Invoke-WingetPackageSet', 'Get-RustupStableComponent',
                             'Test-RustupDefaultToolchain', 'Initialize-RustupToolchain',
                             'Get-NativeProcessorArchitecture', 'Get-WindowsArchitectureName', 'Get-VerifiedReleaseAsset', 'Get-ReleaseAppRelease', 'Invoke-ReleaseAppStep', 'Get-VentoyRoot', 'Get-VentoyInstall', 'Restore-InterruptedTreeSwap', 'Switch-StagedTree', 'Get-VentoyShortcutTarget', 'Select-VentoyAsset', 'Get-VentoyRelease', 'Find-VentoyAppDirectory', 'Get-VentoyNativeExeName', 'Install-Ventoy', 'Invoke-VentoyStep', 'Get-PowerShellLtsVersion', 'Get-PowerShellLtsRelease', 'Invoke-Msiexec',
-                            'Invoke-PowerShellMsiSwitch', 'Select-GooGetSource', 'Test-GooGetPatchPending', 'Get-GooGetConfText', 'Get-GooGetRepoFileText', 'Get-GooGetRetiredRepoFile', 'Read-TextOrEmpty', 'Test-GooGetWriteRight',
+                            'Invoke-PowerShellMsiSwitch', 'Get-GooGetRelease', 'Test-GooGetReleaseCurrent', 'Get-GooGetConfText', 'Get-GooGetRepoFileText', 'Get-GooGetRetiredRepoFile', 'Read-TextOrEmpty', 'Test-GooGetWriteRight',
                             'Get-GooGetInstalledName', 'Get-GooGetInstalledPackage', 'Invoke-GooGetPackageSet',
                             'Get-GameSourceRank', 'Get-GameKey', 'Select-GamePackage', 'Get-GooGetArchPreference', 'Compare-GooGetVersion', 'Select-GooGetIndexEntry',
                             'Test-DesktopGameShortcutName', 'Get-DesktopGameShortcut', 'Read-DesktopGamesMarker', 'Test-SameFileContent', 'Get-DesktopGamesPlan', 'Write-DesktopGamesMarker', 'Invoke-DesktopGamesFolder')) {
@@ -137,8 +137,7 @@ try {
         Assert-True ($text -match 'goose CLI: https://raw\.githubusercontent\.com/aaif-goose/goose/main/download_cli\.ps1 .*AMD64 only') "$profileName dry run lists the x64-only goose CLI"
         Assert-True ($text -match 'Goose Desktop \(AMD64 only; skipped elsewhere\)') "$profileName dry run lists the x64-only Goose Desktop"
         Assert-True ($text -match 'charmbracelet\.crush') "$profileName dry run lists Crush"
-        Assert-True ($text -match 'GooGet: go build of jm2/googet@645ecb0cbbef \(git checkout\) until google/googet PRs #227, #228 merge') "$profileName dry run lists the patched GooGet build"
-        Assert-True ($text -match 'then go install from the head of google/googet') "$profileName dry run lists the upstream GooGet build"
+        Assert-True ($text -match 'GooGet: jm2/googet v3\.5\.0-rc2 release zip') "$profileName dry run lists the GooGet release"
         Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') "$profileName dry run lists the game-packages GooGet repo"
         Assert-True ($text -match 'removes repos\\linux-packages\.repo while it still points at http://192\.168\.1\.11:8080/goo/linux-packages') "$profileName dry run lists the retired repo removal"
         Assert-True ($text.IndexOf('SST.opencode') -gt $text.IndexOf('Legacy packages removed') -and $text -match 'SST\.OpenCodeDesktop') "$profileName dry run purges, not installs, OpenCode"
@@ -157,7 +156,7 @@ try {
     $text = $output -join "`n"
     Assert-True ($text -match 'Profile: games; mode: dry-run') 'games dry run announces profile and mode'
     Assert-True ($text -match 'Standalone: nothing from the core or full profiles') 'games dry run is standalone'
-    Assert-True ($text -match 'GoLang\.Go, Git\.Git') 'games dry run installs what the GooGet build needs'
+    Assert-True ($text -match 'GooGet: jm2/googet v3\.5\.0-rc2 release zip' -and $text -notmatch 'GoLang\.Go') 'games dry run installs the GooGet release, no build tools'
     Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') 'games dry run lists the GooGet repo'
     Assert-True ($text -match 'GOG, Steam, other sources' -and $text -match '20% of the Program Files drive') 'games dry run states source order and reserve'
     Assert-True ($text -match 'Desktop Games folder' -and $text -match '"Games \(\*\)" folders') 'games dry run plans the Desktop Games folder'
@@ -172,7 +171,7 @@ try {
     $text = $output -join "`n"
     Assert-True ($text -match 'Profile: games-repo; mode: dry-run') 'games-repo dry run announces profile and mode'
     Assert-True ($text -match 'Standalone: nothing from the core or full profiles') 'games-repo dry run is standalone'
-    Assert-True ($text -match 'GoLang\.Go, Git\.Git') 'games-repo dry run installs what the GooGet build needs'
+    Assert-True ($text -match 'GooGet: jm2/googet v3\.5\.0-rc2 release zip' -and $text -notmatch 'GoLang\.Go') 'games-repo dry run installs the GooGet release, no build tools'
     Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') 'games-repo dry run lists the GooGet repo'
     Assert-True ($text -match 'No games') 'games-repo dry run installs no games'
     Assert-True ($text -match 'Desktop Games folder') 'games-repo dry run plans the Desktop Games folder'
@@ -258,28 +257,22 @@ $picked = @(Select-GooGetIndexEntry -Index $index -Archs (Get-GooGetArchPreferen
 Assert-True ((($picked | ForEach-Object { $_.Source }) -join ',') -eq 'new-noarch,newer-rel') 'the newest version wins before the architecture, as googet installs it'
 Write-Output 'GAMES SELECTION PASSED'
 
-# --- GooGet: build inputs, googet.conf and the repo file ---------------------
-$sha = '56b678a6e6249ecae2a6b89f35686e6080e85358'
-$source = Select-GooGetSource -Commit $sha -GoMod "module github.com/google/googet/v2`n`ngo 1.26.0`n" -GooSpec '{{$version := "3.4.1@0" -}}'
-Assert-True ($source.Module -eq 'github.com/google/googet/v2' -and $source.Version -eq '3.4.1@0' -and $source.Commit -eq $sha) 'GooGet source reads module and version from the commit'
-$source = Select-GooGetSource -Commit $sha -GoMod "module github.com/google/googet/v3`r`n" -GooSpec '{{$version := "4.0.0" -}}'
-Assert-True ($source.Module -eq 'github.com/google/googet/v3' -and $source.Version -eq '4.0.0') 'GooGet follows a module major-version bump'
-Assert-True ($source.Repo -eq 'google/googet') 'GooGet source defaults to upstream'
-$source = Select-GooGetSource -Repo 'jm2/googet' -Commit $sha -GoMod "module github.com/google/googet/v2`n" -GooSpec '{{$version := "3.4.2@0" -}}'
-Assert-True ($source.Repo -eq 'jm2/googet' -and $source.Module -eq 'github.com/google/googet/v2') 'a fork commit keeps the upstream module path'
-Assert-True ($GooGetPatchedCommit -match '^[0-9a-f]{40}$' -and $GooGetPatchedRepo -eq 'jm2/googet' -and @($GooGetPatchedPulls).Count -gt 0) 'the patched GooGet build is pinned to a full commit id'
-Assert-True (Test-GooGetPatchPending -Merged @($false, $false)) 'patched build while no PR is merged'
-Assert-True (Test-GooGetPatchPending -Merged @($true, $false)) 'patched build while one PR is still open'
-Assert-True (Test-GooGetPatchPending -Merged @($true)) 'patched build when a PR state is missing'
-Assert-True (-not (Test-GooGetPatchPending -Merged @($true, $true))) 'upstream head once every PR is merged'
-foreach ($case in @(
-        @{ Commit = 'main'; GoMod = 'module github.com/google/googet/v2'; GooSpec = '$version := "1.0.0"' },
-        @{ Commit = $sha; GoMod = 'module example.com/other'; GooSpec = '$version := "1.0.0"' },
-        @{ Commit = $sha; GoMod = 'module github.com/google/googet/v2'; GooSpec = 'no version here' })) {
-    $threw = $false
-    try { Select-GooGetSource @case | Out-Null } catch { $threw = $true }
-    Assert-True $threw "GooGet source rejects commit '$($case.Commit)' / '$($case.GoMod)' / '$($case.GooSpec)'"
+# --- GooGet: the pinned release, googet.conf and the repo file --------------
+Assert-True ($GooGetReleaseRepo -eq 'jm2/googet' -and $GooGetReleaseTag -eq 'v3.5.0-rc2' -and $GooGetReleaseVersion -eq '3.5.0-rc2@0') 'GooGet comes from the jm2/googet v3.5.0-rc2 release'
+foreach ($arch in @('AMD64', 'ARM64')) {
+    $release = Get-GooGetRelease -Architecture $arch
+    Assert-True ($release.Sha256 -match '^[0-9a-f]{64}$') "the $arch GooGet zip is pinned by SHA-256"
+    Assert-True ($release.Name -like "googet-3.5.0-rc2-windows-*.zip" -and $release.Url -eq "https://github.com/jm2/googet/releases/download/v3.5.0-rc2/$($release.Name)") "the $arch GooGet zip comes from the release"
 }
+Assert-True ((Get-GooGetRelease -Architecture 'AMD64').Name -like '*-x64.zip' -and (Get-GooGetRelease -Architecture 'ARM64').Name -like '*-arm64.zip') 'each architecture gets its own zip'
+$threw = $false
+try { Get-GooGetRelease -Architecture 'x86' | Out-Null } catch { $threw = $true }
+Assert-True $threw 'an architecture without a release build is refused'
+$release = Get-GooGetRelease -Architecture 'AMD64'
+Assert-True (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'jm2/googet'; Tag = 'v3.5.0-rc2'; Sha256 = $release.Sha256 }) -Release $release) 'the pinned release is current'
+Assert-True (-not (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = ''; Tag = ''; Sha256 = '' }) -Release $release)) 'a source-built or foreign googet is replaced'
+Assert-True (-not (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'jm2/googet'; Tag = 'v3.5.0-rc1'; Sha256 = $release.Sha256 }) -Release $release)) 'an older release is replaced'
+Assert-True (-not (Test-GooGetReleaseCurrent -Install $null -Release $release)) 'a missing googet is installed'
 Assert-True ((Get-GooGetConfText -Text '') -eq "allowunsafeurl: true`n") 'empty googet.conf gains allowunsafeurl'
 Assert-True ((Get-GooGetConfText -Text "proxyserver: http://p:3128`r`nallowunsafeurl: false`r`n") -eq "proxyserver: http://p:3128`nallowunsafeurl: true`n") 'googet.conf keeps other keys and flips allowunsafeurl'
 $conf = Get-GooGetConfText -Text "archs: [x86_64]`n"
@@ -300,7 +293,8 @@ try {
 }
 finally { Remove-Item -LiteralPath $retiredRoot -Recurse -Force }
 $installAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-GooGet' }, $true).Extent.Text
-Assert-True ($installAst -match 'rev-parse HEAD' -and $installAst -match 'build -mod=readonly') 'a fork checkout is verified against its commit id and built read-only'
+Assert-True ($installAst.IndexOf('Get-FileHash') -ge 0 -and $installAst.IndexOf('Get-FileHash') -lt $installAst.IndexOf('Expand-Archive')) 'the GooGet zip is checked against its pinned SHA-256 before it is unpacked'
+Assert-True ($installAst -notmatch 'go(\.exe)? (install|build)') 'GooGet is no longer built from source'
 Assert-True ($installAst.IndexOf('Initialize-GooGetRoot') -ge 0 -and $installAst.IndexOf('Initialize-GooGetRoot') -lt $installAst.IndexOf('Copy-Item')) 'GooGet root is locked before googet.exe is copied in'
 $syncAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Sync-GooGetConfiguration' }, $true).Extent.Text
 Assert-True ($syncAst.IndexOf('Initialize-GooGetRoot') -ge 0 -and $syncAst.IndexOf('Initialize-GooGetRoot') -lt $syncAst.IndexOf('machine PATH')) 'GooGet root is validated before it joins the machine PATH'

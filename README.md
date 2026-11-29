@@ -193,7 +193,7 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   Switching a machine from full to core removes nothing.
 - `--profile games` (Arch, Fedora, Windows) — a profile of its own, not added on top
   of core or full: it sets up only the LAN game-packages repository (on Arch also
-  `[multilib]`; on Windows GooGet, with the Go and Git it is built from) and installs
+  `[multilib]`; on Windows GooGet) and installs
   every game the repository publishes for that platform and architecture. Tools,
   servers, libraries and runtimes are left out (games pull in what they need). Where a
   game comes from several sources, an installed copy is kept and otherwise GOG wins,
@@ -211,7 +211,7 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
 - `--profile games-repo` (Arch, Fedora, Windows): also a profile of its own. It does
   only the games profile's setup: the game-packages repository and its pinned key
   (on Arch also `[multilib]` and a `pacman -Syu` so both sync, which `--no-upgrade`
-  skips; on Windows GooGet, with the Go and Git it is built from). It installs no
+  skips; on Windows GooGet). It installs no
   games and opens no firewall ports, so you can install individual packages
   yourself (`dnf install`, `pacman -S`, `googet install`). Unlike games, it also
   succeeds while enthoo is unreachable; the repository is used once the LAN answers.
@@ -446,20 +446,16 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   Education; Windows 11 Home is rejected. Rust comes only from `Rustlang.Rustup`
   (legacy Rust MSI packages are removed). Balun and Transom have no WinGet packages yet,
   so each installs from its SHA-256-verified GitHub release (silent Inno Setup) and switches
-  to `jm2.Balun` / `jm2.Transom` automatically once that ID resolves. GooGet is built from the head of
-  `google/googet` with the core Go toolchain (`go install module@commit`, with the build
-  pinned to Go's default module proxy and checksum database so local `GOSUMDB`/`GOPRIVATE`
-  overrides can't skip source verification; the newest prebuilt `googet.exe` is
-  v2.20.0 from 2024). Until `google/googet` PRs #227 and #228 (install with `Provides`)
-  merge, it instead builds a pinned `jm2/googet` commit carrying both: a git checkout
-  checked against the commit id, built with `go build -mod=readonly` so dependencies are
-  still verified; once GitHub reports both merged it returns to upstream's head by itself.
+  to `jm2.Balun` / `jm2.Transom` automatically once that ID resolves. GooGet comes from `jm2/googet`'s
+  v3.5.0-rc2 GitHub release (the fork's 3.5.0 line carries `googet install` with
+  `Provides`): the portable zip for the machine's architecture, checked against the
+  SHA-256 pinned in the script before googet.exe and its licence notices are copied in.
   googet is installed to `%ProgramData%\GooGet` the way googet's own
   `install.ps1` does, but with the root created already locked. A pre-existing root is
   used only when nothing in it is owned or writable by any account but Administrators and
   SYSTEM and it contains no junctions or symlinks; otherwise apply stops for you to remove
   it (nothing is repaired in place, since googet runs elevated from the machine PATH).
-  Each run rebuilds it when the source commit moved. `googet.conf` sets
+  Each run replaces googet.exe when the pinned release changes. `googet.conf` sets
   `allowunsafeurl: true` and `repos\game-packages.repo` points at crossdock's
   plain-HTTP GooGet repo on the LAN (`http://192.168.1.11:8080/goo/game-packages`). The
   `repos\linux-packages.repo` written before the rename is removed while it still holds

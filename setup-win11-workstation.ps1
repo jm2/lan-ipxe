@@ -13,14 +13,14 @@ browser and everyday utility. Full adds games/launchers and media
 servers/players/rippers, plus Apple Music and Apple TV from the Microsoft
 Store (WinGet's msstore source; per-user apps, so they install for the
 account running apply). Games stands alone - it is not added on top of core
-or full and touches nothing else: it installs Go and Git from WinGet if
-missing, builds GooGet with them (step 7) and installs every game the LAN
+or full and touches nothing else: it installs GooGet from its GitHub
+release (step 7) and installs every game the LAN
 game-packages GooGet repo publishes for this machine, one source per game
 (GOG, then Steam, then any other), leaving out the largest when the set would
 leave less than 20% of the Program Files drive free. Each game is a separate
 googet install whose cached .goo is cleared afterwards (googet remove
 downloads it again when needed). Games-repo also stands alone and does only
-the games profile's setup steps: Go and Git if missing, GooGet, googet.conf
+the games profile's setup steps: GooGet, googet.conf
 and the game-packages repo. It installs no games and nothing from core or full.
 
 Safe to re-run: every step reconciles state first. Installed desired packages
@@ -74,16 +74,14 @@ as presence-only or -NoUpgrade is given.
      replaces it when a newer release exists. x64 only; skipped on ARM64.
   6. Rust through rustup only: a stable default toolchain (only when none is
      configured) with rustfmt, clippy and rust-analyzer.
-  7. GooGet built from the head of google/googet with the GoLang.Go toolchain
-     (the newest prebuilt googet.exe is v2.20.0 from 2024; until google/googet
-     PRs #227 and #228 merge, a pinned jm2/googet commit carrying them,
-     checked out with Git.Git), installed to
+  7. GooGet from jm2/googet's v3.5.0-rc2 GitHub release (the portable zip
+     for this architecture, SHA-256 pinned in this script), installed to
      %ProgramData%\GooGet the way googet's own install.ps1 does (GooGetRoot,
      machine PATH, ACLs), except that the root is created already locked and
      a pre-existing one is used only when nothing in it is owned or writable
      by any account but Administrators and SYSTEM and it holds no junctions
-     or symlinks; otherwise apply stops for a person to remove it. Each run rebuilds when the source commit
-     moved.
+     or symlinks; otherwise apply stops for a person to remove it. Each run
+     replaces googet.exe when the pinned release changes.
      googet.conf allows plain-HTTP repos and repos\game-packages.repo points
      at crossdock's game-packages GooGet repo on enthoo. The repo file from
      before the rename (repos\linux-packages.repo) is removed. From that repo,
@@ -98,7 +96,7 @@ Exit codes: 0 converged (or -DryRun), 1 error/failed install, 2 drift found by
 
 .PARAMETER WorkstationProfile
 core (default), full, games or games-repo; also accepted as -Profile. Full adds games/launchers
-and media extras. Games runs on its own: GooGet (with the Go and Git it is built with) and every
+and media extras. Games runs on its own: GooGet and every
 game in the LAN game-packages repo that fits. Games-repo runs on its own too: the same GooGet and
 repo setup, without installing any games.
 
@@ -114,7 +112,7 @@ apply without querying or changing anything. Runs on any PowerShell host.
 .PARAMETER NoUpgrade
 Install missing packages only; skip upgrade checks of installed packages,
 native CLI and Goose Desktop refreshes, the rustup toolchain update, and
-GooGet rebuilds.
+GooGet release changes.
 
 .PARAMETER HyperV
 Also enable the supported Hyper-V optional feature. Windows 11 Home is rejected;
@@ -357,22 +355,19 @@ $VentoyMarkerName = '.lan-ipxe-release'
 # Git Bash rc files OpenCode's own install script appends its PATH line to.
 $OpenCodeRcFiles = @('.bashrc', '.bash_profile', '.profile')
 
-# GooGet: the newest prebuilt googet.exe is v2.20.0 (2024) and v3.0.0 shipped
-# none, so apply builds the default branch's head with Go (GoLang.Go, core).
-# The module path and version are read from that commit's go.mod and
-# googet.goospec, so a module rename upstream doesn't break the build.
-$GooGetGitHubRepo = 'google/googet'
-# Until google/googet PRs #227 and #228 (googet install with Provides) are
-# merged, apply builds this jm2/googet commit instead: the head of its
-# install-versioned-provides branch, which stacks both PRs on upstream master.
-# The fork keeps the github.com/google/googet module path, so the proxy can't
-# serve it; it is checked out with git (commit id verified) and built with
-# `go build -mod=readonly`, which still verifies every dependency against
-# go.sum. Once GitHub reports every listed PR merged, apply goes back to
-# upstream's head on its own; then empty these three.
-$GooGetPatchedRepo = 'jm2/googet'
-$GooGetPatchedCommit = '645ecb0cbbef3fdb459807a54e1423949dcfa3db'
-$GooGetPatchedPulls = @(227, 228)
+# GooGet: jm2/googet's GitHub release (the fork's 3.5.0 line carries googet
+# install with Provides, google/googet PRs #227 and #228). The portable zip
+# for this machine's architecture is downloaded and checked against the
+# SHA-256 pinned here (the release's SHA256SUMS), then googet.exe and its
+# licence notices are copied into the GooGet root. To move to another
+# release, update the tag, version and both hashes together.
+$GooGetReleaseRepo = 'jm2/googet'
+$GooGetReleaseTag = 'v3.5.0-rc2'
+$GooGetReleaseVersion = '3.5.0-rc2@0'
+$GooGetReleaseZips = @{
+    AMD64 = @{ Name = 'googet-3.5.0-rc2-windows-x64.zip'; Sha256 = 'b6b226550c95448d7dcf85e889f487c8ea5f7395c3bbe1ad1993635eac74c091' }
+    ARM64 = @{ Name = 'googet-3.5.0-rc2-windows-arm64.zip'; Sha256 = '33073ca03254a5f4218de14b79ce3a1539ac7d90d7d58de56ac654fd55610c39' }
+}
 $GooGetMarkerName = '.lan-ipxe-build'
 # crossdock on enthoo serves game-packages' GooGet repo over plain HTTP on
 # the trusted LAN, which googet 2.11+ refuses unless googet.conf sets
@@ -399,12 +394,10 @@ $GooGetRetiredRepos = @(
 # game (GOG, then Steam, then any other), keeping $GamesReservePercent of the
 # Program Files drive free. GooGet's index carries no installed sizes, so a
 # game's .goo download size times $GamesSizeFactor stands in (installed vs.
-# download ran 1.0-2.1x across the repo's games in 2026-11). GooGet itself is
-# built with Go and Git, which the games profile installs from WinGet first.
+# download ran 1.0-2.1x across the repo's games in 2026-11).
 $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary|gbe-hostname)$'
 $GamesReservePercent = 20
 $GamesSizeFactor = 1.25
-$GamesBootstrapWingetPackages = @('GoLang.Go', 'Git.Git')
 
 # The Desktop "Games" folder (full, games and games-repo profiles): copies of
 # the Start menu shortcuts of installed games, like the macOS Dock's Games
@@ -2280,14 +2273,14 @@ function Invoke-VentoyStep {
     }
 }
 
-#--- GooGet (built from google/googet head) ---------------------------------
+#--- GooGet (jm2/googet GitHub release) -------------------------------------
 function Get-GooGetRoot {
     if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { return $null }
     return Join-Path $env:ProgramData 'GooGet'
 }
 
-# googet.exe and the commit this script last built (from the marker beside
-# it); Commit is empty for a googet installed some other way.
+# googet.exe and the release this script last installed (from the marker
+# beside it); Sha256 is empty for a googet installed some other way.
 function Get-GooGetInstall {
     $root = Get-GooGetRoot
     if (-not $root) { return $null }
@@ -2300,156 +2293,67 @@ function Get-GooGetInstall {
             if ($line -match '^(?<Key>[a-z0-9-]+)=(?<Value>.*)$') { $fields[$Matches.Key] = $Matches.Value }
         }
     }
-    $repo = if ($fields['repo']) { [string]$fields['repo'] } elseif ($fields['commit']) { $GooGetGitHubRepo } else { '' }
-    return [pscustomobject]@{ Exe = $exe; Commit = [string]$fields['commit']; Version = [string]$fields['version']; Repo = $repo }
+    return [pscustomobject]@{
+        Exe = $exe; Version = [string]$fields['version']; Repo = [string]$fields['repo']
+        Tag = [string]$fields['tag']; Sha256 = [string]$fields['sha256']
+    }
 }
 
-# Pure: the build inputs from one commit's go.mod and googet.goospec.
-function Select-GooGetSource {
-    param(
-        [Parameter(Mandatory = $true)][string]$Commit,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$GoMod,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$GooSpec,
-        [string]$Repo = $GooGetGitHubRepo
-    )
-    if ($Commit -notmatch '^[0-9a-f]{40}$') { throw "unexpected $Repo commit id '$Commit'" }
-    if ($GoMod -notmatch '(?m)^module\s+(?<Module>github\.com/google/googet(/v\d+)?)\s*$') {
-        throw "go.mod at $Repo@$Commit does not declare a github.com/google/googet module"
+# Pure: the pinned release zip for a PROCESSOR_ARCHITECTURE value.
+function Get-GooGetRelease {
+    param([string]$Architecture = (Get-NativeProcessorArchitecture))
+    $zip = $GooGetReleaseZips[[string]$Architecture]
+    if (-not $zip) { throw "$GooGetReleaseRepo $GooGetReleaseTag has no Windows build for architecture '$Architecture'" }
+    return [pscustomobject]@{
+        Repo = $GooGetReleaseRepo; Tag = $GooGetReleaseTag; Version = $GooGetReleaseVersion
+        Name = $zip.Name; Sha256 = $zip.Sha256
+        Url = "https://github.com/$GooGetReleaseRepo/releases/download/$GooGetReleaseTag/$($zip.Name)"
     }
-    $module = $Matches.Module
-    if ($GooSpec -notmatch '\$version\s*:=\s*"(?<Version>\d+\.\d+\.\d+(@\d+)?)"') {
-        throw "googet.goospec at $Repo@$Commit has no version"
-    }
-    return [pscustomobject]@{ Repo = $Repo; Commit = $Commit; Module = $module; Version = $Matches.Version }
 }
 
-# Pure: whether apply still builds the patched commit, given each listed
-# upstream PR's merged state (a missing or false value counts as unmerged).
-function Test-GooGetPatchPending {
-    param([AllowEmptyCollection()][object[]]$Merged = @())
-    if (-not $GooGetPatchedCommit -or @($GooGetPatchedPulls).Count -eq 0) { return $false }
-    if (@($Merged).Count -lt @($GooGetPatchedPulls).Count) { return $true }
-    return [bool](@($Merged | Where-Object { $_ -ne $true }).Count)
+# Pure: whether an installed googet is the pinned release.
+function Test-GooGetReleaseCurrent {
+    param($Install, [Parameter(Mandatory = $true)]$Release)
+    return $null -ne $Install -and $Install.Repo -eq $Release.Repo -and $Install.Tag -eq $Release.Tag -and
+        $Install.Sha256 -eq $Release.Sha256
 }
 
-function Get-GooGetSource {
-    $headers = @{ 'User-Agent' = 'lan-ipxe-setup' }
-    $repo = $GooGetGitHubRepo
-    $commit = ''
-    if ($GooGetPatchedCommit) {
-        $merged = @(foreach ($number in $GooGetPatchedPulls) {
-            # A failed lookup (rate limit, network) keeps the patched build.
-            try { [bool](Invoke-RestMethod -Uri "https://api.github.com/repos/$GooGetGitHubRepo/pulls/$number" -Headers $headers).merged }
-            catch { Write-Warning "GooGet: could not read $GooGetGitHubRepo PR #$number ($($_.Exception.Message)); assuming unmerged"; $false }
-        })
-        if (Test-GooGetPatchPending -Merged $merged) {
-            $repo = $GooGetPatchedRepo
-            $commit = $GooGetPatchedCommit
-        }
-        else {
-            Write-Note "GooGet: $GooGetGitHubRepo PRs #$($GooGetPatchedPulls -join ', #') are merged; building upstream head (the `$GooGetPatched* settings can be emptied)"
-        }
-    }
-    if (-not $commit) {
-        $commit = [string](Invoke-RestMethod -Uri "https://api.github.com/repos/$GooGetGitHubRepo/commits/HEAD" -Headers $headers).sha
-    }
-    if ($commit -notmatch '^[0-9a-f]{40}$') { throw "unexpected $repo commit id '$commit'" }
-    $raw = "https://raw.githubusercontent.com/$repo/$commit"
-    $goMod = [string](Invoke-RestMethod -Uri "$raw/go.mod" -Headers $headers)
-    $gooSpec = [string](Invoke-RestMethod -Uri "$raw/googet.goospec" -Headers $headers)
-    return Select-GooGetSource -Repo $repo -Commit $commit -GoMod $goMod -GooSpec $gooSpec
-}
-
-# go.exe from PATH, or from the GoLang.Go MSI's directory when this session
-# predates the install.
-function Get-GoPath {
-    $command = Get-Command go -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($command) { return $command.Source }
-    if ($env:ProgramFiles) {
-        $candidate = Join-Path $env:ProgramFiles 'Go\bin\go.exe'
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
-    }
-    return $null
-}
-
-# git.exe from PATH, or from the Git.Git installer's directory when this
-# session predates the install.
-function Get-GitPath {
-    $command = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($command) { return $command.Source }
-    if ($env:ProgramFiles) {
-        $candidate = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
-    }
-    return $null
-}
-
-# Builds $Source with `go install module@commit` into a temp GOBIN (or, for
-# a commit outside upstream, a git checkout verified against the commit id
-# and `go build -mod=readonly`), checks the binary reports the expected
-# version, then replaces googet.exe and writes the marker. The build pins
-# Go's default module proxy and checksum database, so a machine-wide
-# GOSUMDB=off or GOPRIVATE/GONOSUMDB override can't skip verification of the
-# downloaded source.
+# Downloads the release zip, checks its SHA-256 and that googet.exe reports
+# the release version, then locks the root, copies googet.exe and its licence
+# notices in and writes the marker.
 function Install-GooGet {
-    param(
-        [Parameter(Mandatory = $true)]$Source,
-        [Parameter(Mandatory = $true)][string]$Go,
-        [string]$Git = ''
-    )
-    $fromCheckout = $Source.Repo -ne $GooGetGitHubRepo
-    if ($fromCheckout -and -not $Git) { throw "building $($Source.Repo) needs git" }
+    param([Parameter(Mandatory = $true)]$Release)
     $root = Get-GooGetRoot
     if (-not $root) { throw '%ProgramData% is not set' }
-    $dir = Join-Path ([IO.Path]::GetTempPath()) ("googet-build-{0}" -f [Guid]::NewGuid().ToString('N'))
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("googet-release-{0}" -f [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $dir | Out-Null
-    $saved = @{}
-    $buildEnv = @{
-        GOBIN = $dir; CGO_ENABLED = '0'; GOTOOLCHAIN = 'auto'; GOFLAGS = ''
-        GOPROXY = 'https://proxy.golang.org'; GOSUMDB = 'sum.golang.org'
-        GOPRIVATE = ''; GONOPROXY = ''; GONOSUMDB = ''; GOINSECURE = ''
-        GIT_TERMINAL_PROMPT = '0'
-    }
     try {
-        foreach ($name in $buildEnv.Keys) {
-            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-            [Environment]::SetEnvironmentVariable($name, $buildEnv[$name], 'Process')
-        }
-        $ldflags = "-ldflags=-s -w -X main.version=$($Source.Version)"
-        $built = Join-Path $dir 'googet.exe'
-        if ($fromCheckout) {
-            $src = Join-Path $dir 'src'
-            & $Git init -q $src | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "git init failed (exit $LASTEXITCODE)" }
-            & $Git -C $src fetch -q --depth 1 "https://github.com/$($Source.Repo).git" $Source.Commit | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "git fetch $($Source.Repo)@$($Source.Commit) failed (exit $LASTEXITCODE)" }
-            & $Git -C $src -c advice.detachedHead=false checkout -q FETCH_HEAD | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "git checkout $($Source.Commit) failed (exit $LASTEXITCODE)" }
-            $head = [string](& $Git -C $src rev-parse HEAD)
-            if ($head.Trim() -ne $Source.Commit) { throw "checked-out commit '$head' is not $($Source.Commit)" }
-            & $Go -C $src build -mod=readonly -trimpath $ldflags -o $built . | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "go build $($Source.Repo)@$($Source.Commit) failed (exit $LASTEXITCODE)" }
-        }
-        else {
-            & $Go install -trimpath $ldflags "$($Source.Module)@$($Source.Commit)" | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "go install $($Source.Module)@$($Source.Commit) failed (exit $LASTEXITCODE)" }
-        }
-        if (-not (Test-Path -LiteralPath $built)) { throw 'the build produced no googet.exe' }
+        $zip = Join-Path $dir $Release.Name
+        Invoke-WebRequest -Uri $Release.Url -OutFile $zip -UseBasicParsing
+        $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne $Release.Sha256) { throw "$($Release.Name) has SHA-256 $hash, expected $($Release.Sha256)" }
+        $unpacked = Join-Path $dir 'unpacked'
+        Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+        $built = Join-Path $unpacked 'googet.exe'
+        if (-not (Test-Path -LiteralPath $built -PathType Leaf)) { throw "$($Release.Name) holds no googet.exe" }
         $reported = (@(& $built -version 2>&1) -join ' ')
-        if ($reported -notlike "*$($Source.Version)*") { throw "built googet.exe reports '$reported', expected $($Source.Version)" }
+        if ($reported -notlike "*$($Release.Version)*") { throw "googet.exe from $($Release.Name) reports '$reported', expected $($Release.Version)" }
         Initialize-GooGetRoot | Out-Null
         try { Copy-Item -LiteralPath $built -Destination (Join-Path $root 'googet.exe') -Force }
         catch { throw "could not replace $root\googet.exe (is googet running?): $($_.Exception.Message)" }
+        foreach ($notice in @('LICENSE.txt', 'THIRD_PARTY_LICENSES')) {
+            $path = Join-Path $unpacked $notice
+            if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $root -Recurse -Force }
+        }
         Set-Content -LiteralPath (Join-Path $root $GooGetMarkerName) -Value @(
             'managed-by=lan-ipxe/setup-win11-workstation.ps1'
-            "version=$($Source.Version)"
-            "repo=$($Source.Repo)"
-            "commit=$($Source.Commit)"
-            "module=$($Source.Module)"
+            "version=$($Release.Version)"
+            "repo=$($Release.Repo)"
+            "tag=$($Release.Tag)"
+            "sha256=$($Release.Sha256)"
         )
     }
     finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -2671,27 +2575,13 @@ function Invoke-GooGetStep {
             Write-Note "GooGet $($existing.Version): present (-NoUpgrade)"
         }
         else {
-            $source = Get-GooGetSource
-            $short = $source.Commit.Substring(0, 12)
-            if ($existing -and $existing.Commit -eq $source.Commit) {
-                Write-Note "GooGet $($existing.Version) ($short): current"
+            $release = Get-GooGetRelease
+            if (Test-GooGetReleaseCurrent -Install $existing -Release $release) {
+                Write-Note "GooGet $($existing.Version) ($($release.Repo) $($release.Tag)): current"
             }
             else {
-                $go = Get-GoPath
-                if (-not $go) {
-                    Write-Note 'GooGet: Go is not installed yet; re-run after GoLang.Go installs'
-                    return 'deferred'
-                }
-                $git = ''
-                if ($source.Repo -ne $GooGetGitHubRepo) {
-                    $git = Get-GitPath
-                    if (-not $git) {
-                        Write-Note 'GooGet: Git is not installed yet; re-run after Git.Git installs'
-                        return 'deferred'
-                    }
-                }
-                Write-Note "GooGet: building $($source.Version) from $($source.Repo)@$short"
-                Install-GooGet -Source $source -Go $go -Git $git
+                Write-Note "GooGet: installing $($release.Version) from $($release.Repo) $($release.Tag) ($($release.Name))"
+                Install-GooGet -Release $release
                 $result = if ($existing) { 'updated' } else { 'installed' }
             }
         }
@@ -3157,14 +3047,7 @@ function Install-GameSet {
 
 function Write-GameRepoSetupPlan {
     Write-Note 'Standalone: nothing from the core or full profiles is installed or configured.'
-    Write-Note "WinGet (only what GooGet's build needs, installed if missing): $($GamesBootstrapWingetPackages -join ', ')"
-    if ($GooGetPatchedCommit) {
-        Write-Note "GooGet: go build of $GooGetPatchedRepo@$($GooGetPatchedCommit.Substring(0, 12)) (git checkout) until $GooGetGitHubRepo PRs #$($GooGetPatchedPulls -join ', #') merge,"
-        Write-Note "    then go install from the head of $GooGetGitHubRepo (skipped when present and -NoUpgrade)"
-    }
-    else {
-        Write-Note "GooGet: go install from the head of $GooGetGitHubRepo (skipped when present and -NoUpgrade)"
-    }
+    Write-Note "GooGet: $GooGetReleaseRepo $GooGetReleaseTag release zip for this architecture (SHA-256 pinned; skipped when present and -NoUpgrade)"
     Write-Note "    into %ProgramData%\GooGet; googet.conf allowunsafeurl: true; repo $GooGetRepoName -> $GooGetRepoUrl"
 }
 
@@ -3191,7 +3074,10 @@ function Write-GameProfilePlan {
 function Invoke-GameRepoCheck {
     Write-Step 'GooGet'
     $googet = Get-GooGetInstall
-    Write-State ($null -ne $googet) 'googet.exe' $(if ($googet) { $googet.Version } else { 'not installed' })
+    $current = $false
+    try { $current = Test-GooGetReleaseCurrent -Install $googet -Release (Get-GooGetRelease) } catch { Write-Note "GooGet: $($_.Exception.Message)" }
+    $detail = if (-not $googet) { 'not installed' } elseif ($current) { "$($googet.Version) ($($googet.Repo) $($googet.Tag))" } else { "$(if ($googet.Version) { $googet.Version } else { 'unknown version' }); replaced by $GooGetReleaseRepo $GooGetReleaseTag on apply" }
+    Write-State $current 'googet.exe' $detail
     $drift = @(Get-GooGetConfigurationDrift)
     Write-State ($drift.Count -eq 0) "GooGet configuration ($GooGetRepoName repo)" $(if ($drift.Count) { 'missing ' + ($drift -join ', ') } else { '' })
     return $googet
@@ -3210,32 +3096,26 @@ function Invoke-GameProfileCheck {
     Write-GameSpace -Selection $selection
 }
 
-# The setup shared by the games and games-repo profiles: the WinGet tools
-# GooGet's build needs, then GooGet and its game-packages repo. Returns the
-# WinGet result and the googet install; throws when googet is unusable.
+# The setup shared by the games and games-repo profiles: GooGet and its
+# game-packages repo. Returns the googet install; throws when googet is
+# unusable.
 function Invoke-GameRepoSetup {
     param([switch]$NoUpgrade)
-    # Presence-only: install the GooGet build tools when missing and leave
-    # installed ones at their version.
-    Write-Step "WinGet packages GooGet's build needs ($($GamesBootstrapWingetPackages -join ', '); installed if missing)"
-    $bootstrap = Invoke-WingetPackageSet -InstalledIds (Get-WingetInventory) -DesiredIds $GamesBootstrapWingetPackages `
-        -PresenceOnlyIds $GamesBootstrapWingetPackages -LegacyIds @() -HostIds @() -NoUpgrade:$NoUpgrade
-    Write-Step 'GooGet (built from source) and the game-packages repo'
+    Write-Step "GooGet ($GooGetReleaseRepo $GooGetReleaseTag) and the game-packages repo"
     $googetResult = Invoke-GooGetStep -NoUpgrade:$NoUpgrade
     Write-Note "GooGet: $googetResult"
     # A failed step can mean Initialize-GooGetRoot rejected the existing root;
     # its googet.exe must then not run elevated.
     if ($googetResult -eq 'failed') { throw 'GooGet setup failed; not running googet (see the warning above)' }
     $googet = Get-GooGetInstall
-    if (-not $googet) { throw "googet is not installed ($googetResult); re-run once Go and Git are installed" }
-    return [pscustomobject]@{ Bootstrap = $bootstrap; GooGet = $googet }
+    if (-not $googet) { throw "googet is not installed ($googetResult)" }
+    return [pscustomobject]@{ GooGet = $googet }
 }
 
 function Invoke-GameProfile {
     param([switch]$NoUpgrade)
-    $result = [pscustomobject]@{ Failed = @(); Installed = 0; Kept = 0; Skipped = 0; Bootstrap = $null }
+    $result = [pscustomobject]@{ Failed = @(); Installed = 0; Kept = 0; Skipped = 0 }
     $setup = Invoke-GameRepoSetup -NoUpgrade:$NoUpgrade
-    $result.Bootstrap = $setup.Bootstrap
     $googet = $setup.GooGet
     if (-not (Test-GooGetRepoReachable)) { throw "$GooGetRepoUrl is unreachable; the games profile installs only from the LAN game-packages repo" }
     Write-Step 'Selecting games'
@@ -3531,9 +3411,6 @@ if ($WorkstationProfile -eq 'games-repo') {
         if ($script:DriftCount) { exit 2 }
         exit 0
     }
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw 'winget not found. Install/update "App Installer" from the Microsoft Store, then re-run.'
-    }
     $principal = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Apply requires an elevated PowerShell (Run as administrator). -Check and -DryRun do not.'
@@ -3541,11 +3418,10 @@ if ($WorkstationProfile -eq 'games-repo') {
     $repoSetup = Invoke-GameRepoSetup -NoUpgrade:$NoUpgrade
     $desktopGamesResult = Invoke-DesktopGamesStep
     Write-Step 'Summary'
-    Write-Note "WinGet (GooGet build tools): $($repoSetup.Bootstrap.Installed.Count) installed now, $($repoSetup.Bootstrap.Failed.Count) failed"
     Write-Note "GooGet $($repoSetup.GooGet.Version): $GooGetRepoName repo -> $GooGetRepoUrl; install from it with googet install <package>"
     if (-not (Test-GooGetRepoReachable)) { Write-Note "$GooGetRepoUrl is unreachable right now; googet uses it once the LAN answers" }
     Write-DesktopGamesSummary -Result $desktopGamesResult
-    if ($repoSetup.Bootstrap.Failed.Count -or $desktopGamesResult.Failed.Count) { exit 1 }
+    if ($desktopGamesResult.Failed.Count) { exit 1 }
     exit 0
 }
 if ($WorkstationProfile -eq 'games') {
@@ -3562,9 +3438,6 @@ if ($WorkstationProfile -eq 'games') {
         if ($script:DriftCount) { exit 2 }
         exit 0
     }
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        throw 'winget not found. Install/update "App Installer" from the Microsoft Store, then re-run.'
-    }
     $principal = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Apply requires an elevated PowerShell (Run as administrator). -Check and -DryRun do not.'
@@ -3572,11 +3445,10 @@ if ($WorkstationProfile -eq 'games') {
     $gamesResult = Invoke-GameProfile -NoUpgrade:$NoUpgrade
     $desktopGamesResult = Invoke-DesktopGamesStep
     Write-Step 'Summary'
-    Write-Note "WinGet (GooGet build tools): $($gamesResult.Bootstrap.Installed.Count) installed now, $($gamesResult.Bootstrap.Failed.Count) failed"
     Write-Note "games: $($gamesResult.Installed) installed now, $($gamesResult.Kept) already installed, $($gamesResult.Skipped) skipped, $($gamesResult.Failed.Count) failed"
     if ($gamesResult.Failed.Count) { Write-Note "failed: $($gamesResult.Failed -join ', ')" }
     Write-DesktopGamesSummary -Result $desktopGamesResult
-    if ($gamesResult.Failed.Count -or $gamesResult.Bootstrap.Failed.Count -or $desktopGamesResult.Failed.Count) { exit 1 }
+    if ($gamesResult.Failed.Count -or $desktopGamesResult.Failed.Count) { exit 1 }
     exit 0
 }
 
@@ -3631,13 +3503,8 @@ if ($DryRun) {
     Write-Note '    SHA-256 checked against the GitHub asset digest, unpacked to %LOCALAPPDATA%\Programs\Goose + Start menu shortcut;'
     Write-Note '    replaced when a newer release exists; skipped when present and -NoUpgrade'
     Write-Note "Rust: rustup stable default (when none set) + $($RustComponents -join ', ')"
-    if ($GooGetPatchedCommit) {
-        Write-Note "GooGet: go build of $GooGetPatchedRepo@$($GooGetPatchedCommit.Substring(0, 12)) (git checkout) until $GooGetGitHubRepo PRs #$($GooGetPatchedPulls -join ', #') merge,"
-        Write-Note "    then go install from the head of $GooGetGitHubRepo (rebuilt when the source moves; skipped when present and -NoUpgrade)"
-    }
-    else {
-        Write-Note "GooGet: go install from the head of $GooGetGitHubRepo (rebuilt when it moves; skipped when present and -NoUpgrade)"
-    }
+    Write-Note "GooGet: $GooGetReleaseRepo $GooGetReleaseTag release zip for this architecture (SHA-256 pinned;"
+    Write-Note '    replaced when the pinned release changes; skipped when present and -NoUpgrade)'
     Write-Note '    into %ProgramData%\GooGet with GooGetRoot, the machine PATH entry and ACLs as googet''s install.ps1 sets them;'
     Write-Note "    googet.conf allowunsafeurl: true; repo $GooGetRepoName -> $GooGetRepoUrl"
     foreach ($r in $GooGetRetiredRepos) { Write-Note "    removes repos\$($r.Name).repo while it still points at $($r.Url)" }
@@ -3785,10 +3652,13 @@ if ($Check) {
 
     Write-Step 'GooGet'
     $googet = Get-GooGetInstall
+    $googetRelease = $null
+    try { $googetRelease = Get-GooGetRelease } catch { Write-Note "GooGet: $($_.Exception.Message)" }
+    $googetCurrent = $googetRelease -and (Test-GooGetReleaseCurrent -Install $googet -Release $googetRelease)
     $googetDetail = if (-not $googet) { 'not installed' }
-        elseif ($googet.Commit) { "$($googet.Version) ($($googet.Repo)@$($googet.Commit.Substring(0, 12)); rebuilt on apply when the source moves)" }
-        else { 'not built by this script; rebuilt from source on apply' }
-    Write-State ($null -ne $googet -and [bool]$googet.Commit) 'googet.exe' $googetDetail
+        elseif ($googetCurrent) { "$($googet.Version) ($($googet.Repo) $($googet.Tag))" }
+        else { "$(if ($googet.Version) { $googet.Version } else { 'unknown version' }); replaced by $GooGetReleaseRepo $GooGetReleaseTag on apply" }
+    Write-State ([bool]$googetCurrent) 'googet.exe' $googetDetail
     $googetDrift = @(Get-GooGetConfigurationDrift)
     Write-State ($googetDrift.Count -eq 0) "GooGet configuration ($GooGetRepoName repo)" $(if ($googetDrift.Count) { 'missing ' + ($googetDrift -join ', ') } else { '' })
     if ($googet) {
