@@ -17,10 +17,14 @@ arch_exclude=$(sed -n "s/^GAMES_EXCLUDE='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch
 fedora_exclude=$(sed -n "s/^GAMES_EXCLUDE='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
 [[ -n ${arch_exclude} && ${arch_exclude} == "${fedora_exclude}" ]] \
   || fail 'the Arch and Fedora scripts must share one GAMES_EXCLUDE'
+arch_held=$(sed -n "s/^GAMES_HELD_BACK='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch-workstation.sh")
+fedora_held=$(sed -n "s/^GAMES_HELD_BACK='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
+[[ -n ${arch_held} && ${arch_held} == "${fedora_held}" ]] \
+  || fail 'the Arch and Fedora scripts must share one GAMES_HELD_BACK'
 
 # select <avail> <total> < records: run the selector with a 20% reserve.
 select_games() {
-  awk -v exclude="${arch_exclude}" -v avail="$1" -v total="$2" -v reserve=20 -f "${SELECT}"
+  awk -v exclude="${arch_exclude}|${arch_held}" -v avail="$1" -v total="$2" -v reserve=20 -f "${SELECT}"
 }
 
 GB=1073741824
@@ -40,6 +44,8 @@ records() {
     doom3-data-steam $((GB + GB / 2)) doom3-data doom3-data '' \
     doom3xp-data-steam $((GB / 2)) doom3xp-data doom3xp-data '' \
     dhewm3 $((GB / 80)) '' '' 'openal doom3-data' \
+    doom2016-wine-gog $((80 * GB)) '' doom2016-wine-steam 'gamelaunch umu-launcher' \
+    doom-eternal-wine-gog $((90 * GB)) '' '' 'gamelaunch umu-launcher' \
     quake3-data-gog $((GB * 4 / 5)) quake3-data quake3-data '' \
     quake3-data-steam $((GB * 4 / 5)) quake3-data quake3-data '' \
     cro-mag-rally-net-bin $((GB / 6)) 'cro-mag-rally-net cro-mag-rally' 'cro-mag-rally-net cro-mag-rally' ''
@@ -62,6 +68,9 @@ test_selector() {
   [[ " ${installs}" == *' wreckfest-gog-dlc1 '* ]] || fail 'the GOG game brings its DLC'
   [[ " ${installs}" == *' doom3-data-gog '* && " ${installs}" != *' doom3xp-data-steam '* && " ${installs}" != *' doom3-data-steam '* ]] \
     || fail 'a package providing what the GOG data provides is skipped'
+  [[ " ${installs}" != *' doom2016-wine-gog '* && " ${installs}" != *' doom-eternal-wine-gog '* ]] \
+    || fail "DOOM (2016) and DOOM Eternal are held back until they work over the LAN (got: ${installs})"
+  ! grep -q 'doom2016\|doom-eternal' <<<"${out}" || fail 'held-back games are not listed at all'
   grep -q '^skip cro-mag-rally-net-bin conflicts with installed cro-mag-rally-net$' <<<"${out}" \
     || fail 'a conflict with an installed package skips the game'
   [[ ${installs%%ut2004-bin*} == *ut2004-data-gog* && ${installs%%dhewm3*} == *doom3-data-gog* ]] \

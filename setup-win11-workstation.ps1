@@ -396,6 +396,10 @@ $GooGetRetiredRepos = @(
 # game's .goo download size times $GamesSizeFactor stands in (installed vs.
 # download ran 1.0-2.1x across the repo's games in 2026-11).
 $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary|gbe-hostname)$'
+# Games held back until they can be played over the LAN: DOOM (2016) and
+# DOOM Eternal (any source). Installed copies are left alone; install one by
+# hand with googet install if you want it anyway.
+$GamesHeldBackPattern = '^(doom2016|doom-eternal)-[a-z]+$'
 $GamesReservePercent = 20
 $GamesSizeFactor = 1.25
 
@@ -2978,7 +2982,7 @@ function Get-GameSelection {
     if (-not $Catalog.Count) { throw "$GooGetRepoUrl lists no packages for this machine" }
     $drive = Get-GameDrive
     $selection = Select-GamePackage -Packages $Catalog -Installed $installed -InstalledSpecs $installedSpecs `
-        -Available $drive.Available -Total $drive.Total -ReservePercent $GamesReservePercent -ExcludePattern $GamesExcludePattern
+        -Available $drive.Available -Total $drive.Total -ReservePercent $GamesReservePercent -ExcludePattern "$GamesExcludePattern|$GamesHeldBackPattern"
     $selection | Add-Member -NotePropertyName Drive -NotePropertyValue $drive
     $selection | Add-Member -NotePropertyName Catalog -NotePropertyValue $Catalog
     return $selection
@@ -3061,7 +3065,8 @@ function Write-GameRepoProfilePlan {
 function Write-GameProfilePlan {
     Write-Step 'Plan (offline; nothing is queried or changed)'
     Write-GameRepoSetupPlan
-    Write-Note "Games: every package in $GooGetRepoUrl for this machine except $GamesExcludePattern,"
+    Write-Note "Games: every package in $GooGetRepoUrl for this machine except $GamesExcludePattern"
+    Write-Note "    and games held back until they work over the LAN ($GamesHeldBackPattern),"
     Write-Note '    one source per game (installed first, then GOG, Steam, other sources), dropping the largest until at'
     Write-Note "    least $GamesReservePercent% of the Program Files drive stays free (size: .goo download x $GamesSizeFactor);"
     Write-Note '    installed games updated first; one googet install per game from that repo only (-sources),'

@@ -20,7 +20,7 @@ $tokens.Count | Out-Null
 
 foreach ($assignmentName in @('WingetPackages', 'WingetFullPackages', 'WingetFullStorePackages', 'WingetStorePackageNames', 'WingetLegacyPackages', 'WingetPresenceOnlyPackages',
                               'RustComponents', 'ReleaseApps', 'ReleaseAppInstallerArgs', 'PowerShellRepo', 'PowerShellMetadataUrl', 'PowerShellMsiProperties', 'PowerShellMsiLog', 'MsiOkCodes', 'MsiRebootCodes', 'MsiBusyCode', 'MsiBusyAttempts', 'MsiBusyRetrySeconds', 'WingetOkCodes', 'WingetNoChangeCodes', 'WingetRebootCodes', 'WingetDeferredCodes', 'WingetRemoveOkCodes', 'WingetUserScopeElevatedCode', 'WingetSelfUpdatingCode', 'WingetLaunchAttempts', 'WingetLaunchRetrySeconds', 'WingetInstallTechMismatchCode', 'WingetUninstallWaitSeconds', 'WingetUninstallPollSeconds', 'NativeCliTools', 'WingetPackageArgs', 'GooGetReleaseRepo', 'GooGetReleaseTag', 'GooGetReleaseVersion', 'GooGetReleaseZips', 'GooGetRepoName', 'GooGetRepoUrl', 'GooGetRetiredRepos', 'GooGetAclTrustedSids', 'GooGetPackages', 'GooGetFullPackages', 'GooGetProbeTimeoutSeconds',
-                              'GamesExcludePattern', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
+                              'GamesExcludePattern', 'GamesHeldBackPattern', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
                               'DesktopGamesFolderName', 'DesktopGamesMarkerName', 'DesktopGamesMenuPattern', 'DesktopGamesExcludePatterns', 'DesktopGamesWingetShortcuts')) {
     $assignmentAst = $ast.Find({
         param($node)
@@ -217,6 +217,14 @@ Assert-True ($installNames -contains 'wreckfest-gog' -and $installNames -notcont
 Assert-True ($installNames -contains 'wreckfest-gog-dlc1') 'the DLC of the chosen GOG game installs'
 Assert-True ($installNames -contains 'doom3-data-gog' -and $installNames -notcontains 'doom3xp-data-steam') 'a package conflicting with the chosen alternative is skipped'
 Assert-True ($installNames.IndexOf('ut2004-data-gog') -lt $installNames.IndexOf('ut2004-bin')) 'providers install before what needs them'
+# DOOM (2016) and DOOM Eternal are held back until they work over the LAN;
+# the games profile passes both patterns, as Invoke-GameSelection does.
+$heldCatalog = @($catalog) + @((Get-TestGame 'doom2016-gog' 80GB), (Get-TestGame 'doom-eternal-gog' 90GB), (Get-TestGame 'doom2016-steam' 80GB))
+$held = Select-GamePackage -Packages $heldCatalog -Installed @() -Available 1TB -Total 2TB -ReservePercent 20 -ExcludePattern "$GamesExcludePattern|$GamesHeldBackPattern"
+$heldNames = @($held.Install | ForEach-Object { $_.Name }) + @($held.Skip | ForEach-Object { $_.Name })
+Assert-True (@($heldNames | Where-Object { $_ -match '^(doom2016|doom-eternal)-' }).Count -eq 0) 'DOOM (2016) and DOOM Eternal are held back from the games profile'
+Assert-True (@($held.Install | ForEach-Object { $_.Name }) -contains 'doom3-data-gog') 'DOOM 3 is not held back'
+Assert-True ($scriptText -match [regex]::Escape('-ExcludePattern "$GamesExcludePattern|$GamesHeldBackPattern"')) 'the games profile passes the held-back pattern'
 Assert-True ((@($sel.Install | Where-Object Name -eq 'ut2004-bin')[0].Needs -join ',') -eq 'ut2004-data-gog') 'ut2004-bin records the provider it needs'
 $sel = Select-GamePackage -Packages $catalog -Installed @() -Available 40GB -Total 50GB -ReservePercent 20 -ExcludePattern $GamesExcludePattern
 $installNames = @($sel.Install | ForEach-Object { $_.Name })

@@ -137,6 +137,10 @@ GAME_PACKAGES_KEY_FILE=/etc/pki/rpm-gpg/RPM-GPG-KEY-game-packages
 # GAMES_RESERVE_PERCENT of the filesystem holding GAMES_TARGET free.
 SELECT_GAMES_AWK=${SCRIPT_DIR}/lib/select-games.awk
 GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|netatalk-appletalk|owntone-server|geysermc-bin|knockoutcity-server|agelanserver(-companion)?-bin|gamelaunch|gbe-fork-bin|xlln-bin|wine-ipv6only|umu-launcher|steamcmd|gconf|gtk2|openssl-1[.]0|xf86miscproto|lib[a-z0-9_.+-]*'
+# Games held back from the games profile until they can be played over the
+# LAN: DOOM (2016) and DOOM Eternal (any source). Installed copies are left
+# alone. Install one by hand from game-packages if you want it anyway.
+GAMES_HELD_BACK='doom2016-wine-[a-z]+|doom-eternal-wine-[a-z]+'
 GAMES_TARGET=/opt
 GAMES_RESERVE_PERCENT=20
 # Consecutive games share one transaction up to this many bytes.
@@ -2697,7 +2701,7 @@ select_games() {
   read -r total avail <<<"${df_line}"
   records=$("$@") || die "could not read the game-packages metadata"
   grep -q '^R' <<<"${records}" || die "the game-packages metadata lists no packages"
-  output=$(awk -v exclude="${GAMES_EXCLUDE}" -v avail="${avail}" -v total="${total}" \
+  output=$(awk -v exclude="${GAMES_EXCLUDE}|${GAMES_HELD_BACK}" -v avail="${avail}" -v total="${total}" \
     -v reserve="${GAMES_RESERVE_PERCENT}" -f "${SELECT_GAMES_AWK}" <<<"${records}") \
     || die "could not select the games from the game-packages repository"
   GAMES_KEEP=() GAMES_INSTALL=() GAMES_SKIP=() GAMES_SPACE='' GAMES_NEEDS=() GAMES_SIZE=()
@@ -2738,7 +2742,8 @@ print_games_plan() {
   print_games_repo_plan_lines
   printf 'PLAN: stop unless http://192.168.1.11:8080 answers (the games come only from the LAN repository)\n'
   printf 'PLAN: %s\n' "$( (( NO_UPGRADE )) && echo 'installed games kept at their versions (--no-upgrade)' || echo 'dnf upgrade --from-repo game-packages <installed games> (the rest of the system is left alone)')"
-  printf 'PLAN: every game game-packages publishes for %s except tools, servers, libraries and runtimes (%s),\n' "${ARCH}" "${GAMES_EXCLUDE}"
+  printf 'PLAN: every game game-packages publishes for %s except tools, servers, libraries and runtimes (%s)\n' "${ARCH}" "${GAMES_EXCLUDE}"
+  printf '      and games held back until they work over the LAN (%s),\n' "${GAMES_HELD_BACK}"
   printf '      one alternative per game (installed first, then GOG, Steam, other sources), dropping the largest\n'
   printf '      until at least %s%% of the %s filesystem stays free; installed in transactions of up to\n' "${GAMES_RESERVE_PERCENT}" "${GAMES_TARGET}"
   printf '      %s GiB (a larger game alone) without weak dependencies, through a dnf cache on that filesystem\n' "$(( GAMES_BATCH_BYTES / 1024 / 1024 / 1024 ))"

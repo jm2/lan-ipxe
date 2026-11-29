@@ -195,7 +195,9 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   of core or full: it sets up only the LAN game-packages repository (on Arch also
   `[multilib]`; on Windows GooGet) and installs
   every game the repository publishes for that platform and architecture. Tools,
-  servers, libraries and runtimes are left out (games pull in what they need). Where a
+  servers, libraries and runtimes are left out (games pull in what they need). DOOM (2016) and DOOM
+  Eternal are held back too, from any source, until they can be played over the LAN.
+  Installed copies are left alone, and you can still install either by hand. Where a
   game comes from several sources, an installed copy is kept and otherwise GOG wins,
   then Steam, then archive.org and the rest (`lib/select-games.awk`; the Windows
   script mirrors it). The largest games are left out until at least 20% of the
