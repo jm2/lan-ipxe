@@ -29,6 +29,7 @@ FREON_SENSORS_KEYFILE=${FREON_SENSORS_KEYFILE:-/etc/dconf/db/local.d/20-freon-se
 # SoC ID (JEP106 manufacturer), then the MIDR implementer (NVIDIA GB10/N1X use
 # Arm-designed cores, so the implementer alone cannot identify them). The
 # optional root is a test seam.
+# shellcheck disable=SC2120 # callers omit the root on purpose; only tests pass one
 detect_cpu_platform() {
   local root=${1:-} vendor compat soc implementer
   vendor=$(awk -F': *' '/^vendor_id/ {print $2; exit}' "${root}/proc/cpuinfo" 2>/dev/null) || vendor=

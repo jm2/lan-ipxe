@@ -424,6 +424,7 @@ test_security_renders() (
   local -a services
   local policy service file port stock=/usr/lib/firewalld/services
   # The sourced script resolved FILES against /dev/fd; point it at the repo.
+  # shellcheck disable=SC2034 # read by the sourced game_firewall_services
   FILES=${REPO_ROOT}/files
   mapfile -t services < <(game_firewall_services)
   (( ${#services[@]} > 1 )) || fail 'no game firewalld service definitions found'

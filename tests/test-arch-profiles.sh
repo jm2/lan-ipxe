@@ -448,6 +448,7 @@ test_security_renders() (
   ! grep -Fq '<service name="game-' <<<"${out_core}" \
     || fail 'core LAN zone opens a game service'
   # The games profile's policy lists every game service definition.
+  # shellcheck disable=SC2034 # read by the sourced game_firewall_services
   FILES=${REPO_ROOT}/files
   local -a services
   local policy service
