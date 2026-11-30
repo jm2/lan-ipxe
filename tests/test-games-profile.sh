@@ -17,14 +17,16 @@ arch_exclude=$(sed -n "s/^GAMES_EXCLUDE='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch
 fedora_exclude=$(sed -n "s/^GAMES_EXCLUDE='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
 [[ -n ${arch_exclude} && ${arch_exclude} == "${fedora_exclude}" ]] \
   || fail 'the Arch and Fedora scripts must share one GAMES_EXCLUDE'
-arch_held=$(sed -n "s/^GAMES_HELD_BACK='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch-workstation.sh")
-fedora_held=$(sed -n "s/^GAMES_HELD_BACK='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
-[[ -n ${arch_held} && ${arch_held} == "${fedora_held}" ]] \
-  || fail 'the Arch and Fedora scripts must share one GAMES_HELD_BACK'
+arch_split=$(sed -n 's/^GAMES_SPLIT_BYTES=\(.*\)$/\1/p' "${REPO_ROOT}/setup-arch-workstation.sh")
+fedora_split=$(sed -n 's/^GAMES_SPLIT_BYTES=\(.*\)$/\1/p' "${REPO_ROOT}/setup-fedora-workstation.sh")
+[[ ${arch_split} == '$(( 50 * 1024 * 1024 * 1024 ))' && ${arch_split} == "${fedora_split}" ]] \
+  || fail 'the Arch and Fedora scripts must share one 50 GiB GAMES_SPLIT_BYTES'
 
-# select <avail> <total> < records: run the selector with a 20% reserve.
+# select <avail> <total> [small|big] < records: run the selector with a 20%
+# reserve and, with a side, the 50 GiB split.
 select_games() {
-  awk -v exclude="${arch_exclude}|${arch_held}" -v avail="$1" -v total="$2" -v reserve=20 -f "${SELECT}"
+  awk -v exclude="${arch_exclude}" -v avail="$1" -v total="$2" -v reserve=20 \
+    -v split_at=$(( 50 * 1024 * 1024 * 1024 )) -v side="${3:-}" -f "${SELECT}"
 }
 
 GB=1073741824
@@ -44,11 +46,45 @@ records() {
     doom3-data-steam $((GB + GB / 2)) doom3-data doom3-data '' \
     doom3xp-data-steam $((GB / 2)) doom3xp-data doom3xp-data '' \
     dhewm3 $((GB / 80)) '' '' 'openal doom3-data' \
-    doom2016-wine-gog $((80 * GB)) '' doom2016-wine-steam 'gamelaunch umu-launcher' \
-    doom-eternal-wine-gog $((90 * GB)) '' '' 'gamelaunch umu-launcher' \
     quake3-data-gog $((GB * 4 / 5)) quake3-data quake3-data '' \
     quake3-data-steam $((GB * 4 / 5)) quake3-data quake3-data '' \
     cro-mag-rally-net-bin $((GB / 6)) 'cro-mag-rally-net cro-mag-rally' 'cro-mag-rally-net cro-mag-rally' ''
+}
+
+# The 50 GiB split: big games, their other sources, DLC and engines go to
+# big-games; everything else stays in games, and nothing is in both.
+big_records() {
+  records
+  printf 'R\t%s\t%s\t%s\t%s\t%s\n' \
+    doom2016-wine-gog $((69 * GB)) '' doom2016-wine-steam 'gamelaunch umu-launcher' \
+    doom-eternal-wine-gog $((89 * GB)) '' '' 'gamelaunch umu-launcher' \
+    aoe3de-wine-steam $((46 * GB)) '' '' 'gamelaunch' \
+    grid2019-wine-gog $((55 * GB)) grid2019 grid2019 '' \
+    grid2019-wine-steam $((45 * GB)) grid2019 grid2019 '' \
+    grid2019-gog-dlc1 $((GB / 10)) '' '' grid2019-wine-gog \
+    bigengine-data-gog $((60 * GB)) bigengine-data bigengine-data '' \
+    bigengine $((GB / 100)) '' '' bigengine-data \
+    edge-wine-gog $((50 * GB)) '' '' ''
+}
+
+test_split() {
+  local small big all name
+  small=$(big_records | select_games $((10000 * GB)) $((20000 * GB)) small | awk '$1 == "install" { print $2 }' | sort)
+  big=$(big_records | select_games $((10000 * GB)) $((20000 * GB)) big | awk '$1 == "install" { print $2 }' | sort)
+  all=$(big_records | select_games $((10000 * GB)) $((20000 * GB)) | awk '$1 == "install" { print $2 }' | sort)
+  for name in doom2016-wine-gog doom-eternal-wine-gog grid2019-wine-gog grid2019-gog-dlc1 bigengine-data-gog bigengine edge-wine-gog; do
+    grep -qx "${name}" <<<"${big}" || fail "big-games installs ${name} (got: $(tr '\n' ' ' <<<"${big}"))"
+    ! grep -qx "${name}" <<<"${small}" || fail "games leaves out ${name}"
+  done
+  for name in aoe3de-wine-steam wreckfest-wine-gog doom3-data-gog dhewm3 ut2004-bin; do
+    grep -qx "${name}" <<<"${small}" || fail "games installs ${name} (got: $(tr '\n' ' ' <<<"${small}"))"
+    ! grep -qx "${name}" <<<"${big}" || fail "big-games leaves out ${name}"
+  done
+  # A small source of a big game goes with the game, not into games.
+  ! grep -qx grid2019-wine-steam <<<"${small}" || fail 'a small source of a big game stays out of games'
+  # Together the two sides install what an unsplit run does.
+  [[ $(sort <<<"${small}"$'\n'"${big}" | sed '/^$/d') == "${all}" ]] \
+    || fail 'games and big-games together cover every game exactly once'
 }
 
 test_selector() {
@@ -68,9 +104,6 @@ test_selector() {
   [[ " ${installs}" == *' wreckfest-gog-dlc1 '* ]] || fail 'the GOG game brings its DLC'
   [[ " ${installs}" == *' doom3-data-gog '* && " ${installs}" != *' doom3xp-data-steam '* && " ${installs}" != *' doom3-data-steam '* ]] \
     || fail 'a package providing what the GOG data provides is skipped'
-  [[ " ${installs}" != *' doom2016-wine-gog '* && " ${installs}" != *' doom-eternal-wine-gog '* ]] \
-    || fail "DOOM (2016) and DOOM Eternal are held back until they work over the LAN (got: ${installs})"
-  ! grep -q 'doom2016\|doom-eternal' <<<"${out}" || fail 'held-back games are not listed at all'
   grep -q '^skip cro-mag-rally-net-bin conflicts with installed cro-mag-rally-net$' <<<"${out}" \
     || fail 'a conflict with an installed package skips the game'
   [[ ${installs%%ut2004-bin*} == *ut2004-data-gog* && ${installs%%dhewm3*} == *doom3-data-gog* ]] \
@@ -324,8 +357,17 @@ test_dry_runs() {
     grep -q 'GOG, Steam, other sources' <<<"${out}" || fail "${script} games dry run states the source order"
     grep -q '20% of the /opt filesystem' <<<"${out}" || fail "${script} games dry run states the reserve"
     ! grep -Eqi 'rustup|antigravity|clamav|firewalld zone' <<<"${out}" || fail "${script} games dry run leaves the workstation alone"
-    bash "${REPO_ROOT}/${script}" --help | grep -Fq -- '--profile core|full|games|games-repo' \
-      || fail "${script} --help documents games and games-repo"
+    grep -q 'only games under 50 GiB installed' <<<"${out}" || fail "${script} games dry run states the size split"
+    bash "${REPO_ROOT}/${script}" --help | grep -Fq -- '--profile core|full|games|big-games|games-repo' \
+      || fail "${script} --help documents games, big-games and games-repo"
+
+    # big-games: the same steps for the games of 50 GiB or more.
+    out=$(bash "${REPO_ROOT}/${script}" --profile big-games --dry-run) || fail "${script} big-games dry run failed"
+    grep -q '^Profile: big-games; mode: dry-run' <<<"${out}" || fail "${script} big-games dry run announces itself"
+    grep -q 'only games of 50 GiB installed or more' <<<"${out}" || fail "${script} big-games dry run states the size split"
+    grep -q '20% of the /opt filesystem' <<<"${out}" || fail "${script} big-games dry run states the reserve"
+    grep -q 'GNOME app-grid Games folder' <<<"${out}" || fail "${script} big-games dry run adds the Games folder"
+    ! grep -Eqi 'rustup|antigravity|clamav|firewalld zone' <<<"${out}" || fail "${script} big-games dry run leaves the workstation alone"
 
     # games-repo: the same repository setup, and nothing else.
     out=$(bash "${REPO_ROOT}/${script}" --profile games-repo --dry-run) || fail "${script} games-repo dry run failed"
@@ -347,6 +389,7 @@ test_dry_runs() {
 }
 
 test_selector
+test_split
 test_arch_records
 test_fedora_records
 test_batches

@@ -126,10 +126,10 @@ GAME_PACKAGES_TOGGLE=/usr/local/libexec/game-packages-repo
 # GAMES_RESERVE_PERCENT of the filesystem holding GAMES_TARGET free.
 SELECT_GAMES_AWK=${SCRIPT_DIR}/lib/select-games.awk
 GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|netatalk-appletalk|owntone-server|geysermc-bin|knockoutcity-server|agelanserver(-companion)?-bin|gamelaunch|gbe-fork-bin|xlln-bin|wine-ipv6only|umu-launcher|steamcmd|gconf|gtk2|openssl-1[.]0|xf86miscproto|lib[a-z0-9_.+-]*'
-# Games held back from the games profile until they can be played over the
-# LAN: DOOM (2016) and DOOM Eternal (any source). Installed copies are left
-# alone. Install one by hand from game-packages if you want it anyway.
-GAMES_HELD_BACK='doom2016-wine-[a-z]+|doom-eternal-wine-[a-z]+'
+# The games profile takes the games under GAMES_SPLIT_BYTES of installed size,
+# big-games the ones at or over it (with their other sources, DLC and
+# engines; see lib/select-games.awk).
+GAMES_SPLIT_BYTES=$(( 50 * 1024 * 1024 * 1024 ))
 GAMES_TARGET=/opt
 GAMES_RESERVE_PERCENT=20
 # Consecutive games share one transaction up to this many bytes.
@@ -512,7 +512,7 @@ die()  { printf '\033[1;31m==> ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<USAGE
-Usage: ${0##*/} [--profile core|full|games|games-repo] [--check | --dry-run] [--no-upgrade]
+Usage: ${0##*/} [--profile core|full|games|big-games|games-repo] [--check | --dry-run] [--no-upgrade]
        [--wazuh-manager HOST]
        ${0##*/} -h|--help
 
@@ -527,7 +527,10 @@ safe to re-run at any time.
   --profile games  on its own (not on top of core/full): [multilib], the LAN
                    game-packages repository and every game it publishes
                    (GOG before Steam before other sources), leaving at
-                   least ${GAMES_RESERVE_PERCENT}% of the ${GAMES_TARGET} filesystem free
+                   least ${GAMES_RESERVE_PERCENT}% of the ${GAMES_TARGET} filesystem free;
+                   only games under $(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 )) GiB installed
+  --profile big-games
+                   the games profile for the games of $(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 )) GiB installed or more
   --profile games-repo
                    on its own: only the repository setup of the games profile
                    ([multilib], game-packages, pacman -Syu); installs no games
@@ -555,10 +558,10 @@ while (( $# )); do
   case $1 in
     -h|--help) usage; exit 0 ;;
     --profile)
-      (( $# >= 2 )) || { usage >&2; die "--profile requires core, full, games or games-repo"; }
+      (( $# >= 2 )) || { usage >&2; die "--profile requires core, full, games, big-games or games-repo"; }
       case $2 in
-        core|full|games|games-repo) PROFILE=$2 ;;
-        *) usage >&2; die "Invalid profile: $2 (expected core, full, games or games-repo)" ;;
+        core|full|games|big-games|games-repo) PROFILE=$2 ;;
+        *) usage >&2; die "Invalid profile: $2 (expected core, full, games, big-games or games-repo)" ;;
       esac
       shift
       ;;
@@ -621,7 +624,7 @@ select_profile() {
 }
 # The games profile has no package lists of its own: select_games decides.
 # games-repo installs no packages at all.
-[[ ${PROFILE} == games || ${PROFILE} == games-repo ]] || select_profile "${PROFILE}"
+[[ ${PROFILE} == games || ${PROFILE} == big-games || ${PROFILE} == games-repo ]] || select_profile "${PROFILE}"
 
 #--- Helpers ----------------------------------------------------------------
 # game_packages_key_fpr: the primary-key fingerprints in the vendored crossdock
@@ -699,7 +702,7 @@ install_game_repo_pkgs() {
 }
 
 # ensure_multilib <required>: enables [multilib] (needed before any lib32-* or
-# steam package can be installed) when <required> is 1 (full and games); with
+# steam package can be installed) when <required> is 1 (full, games and big-games); with
 # 0 (core) an already-enabled repository is left alone.
 ensure_multilib() {
   local required=$1 repo_list
@@ -928,7 +931,7 @@ rtl8159_firmware_current() {
   fi
 }
 
-# The app-grid Games folder (full, games and games-repo profiles) gathers
+# The app-grid Games folder (full, games, big-games and games-repo profiles) gathers
 # every launcher in the freedesktop Game category, whatever installed it:
 # game-packages, Flathub, or a package installed by hand. Dash to Dock cannot
 # pin a folder, so, as with the macOS Dock's Games folder, the games stay out
@@ -970,7 +973,7 @@ render_games_folder() {
     || vendor=${GAMES_FOLDER_VENDOR_FALLBACK}
   [[ -n ${vendor} ]] || vendor=${GAMES_FOLDER_VENDOR_FALLBACK}
   cat <<KEYFILE
-# Managed by the workstation setup (full, games and games-repo profiles):
+# Managed by the workstation setup (full, games, big-games and games-repo profiles):
 # an app-grid Games folder holding every launcher in the Game category.
 [org/gnome/desktop/app-folders]
 folder-children=$(games_folder_children "${vendor}")
@@ -1158,6 +1161,21 @@ games_target_dir() {
   printf '%s\n' "${dir}"
 }
 
+# games_side: which side of the size split the profile installs.
+games_side() {
+  if [[ ${PROFILE:-games} == big-games ]]; then printf 'big\n'; else printf 'small\n'; fi
+}
+
+# games_side_plan: the size split in words, for the plans.
+games_side_plan() {
+  local gib=$(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 ))
+  if [[ $(games_side) == big ]]; then
+    printf 'only games of %s GiB installed or more (--profile games has the rest)' "${gib}"
+  else
+    printf 'only games under %s GiB installed (--profile big-games has the larger ones)' "${gib}"
+  fi
+}
+
 # select_games <records-command...>: runs lib/select-games.awk on the
 # command's output against the free space of GAMES_TARGET's filesystem and
 # fills GAMES_KEEP, GAMES_INSTALL (dependency order), GAMES_NEEDS (per game,
@@ -1175,7 +1193,8 @@ select_games() {
   read -r total avail <<<"${df_line}"
   records=$("$@") || die "could not read the game-packages metadata"
   grep -q '^R' <<<"${records}" || die "the game-packages metadata lists no packages"
-  output=$(awk -v exclude="${GAMES_EXCLUDE}|${GAMES_HELD_BACK}" -v avail="${avail}" -v total="${total}" \
+  output=$(awk -v exclude="${GAMES_EXCLUDE}" -v avail="${avail}" -v total="${total}" \
+    -v split_at="${GAMES_SPLIT_BYTES}" -v side="$(games_side)" \
     -v reserve="${GAMES_RESERVE_PERCENT}" -f "${SELECT_GAMES_AWK}" <<<"${records}") \
     || die "could not select the games from the game-packages repository"
   GAMES_KEEP=() GAMES_INSTALL=() GAMES_SKIP=() GAMES_SPACE='' GAMES_NEEDS=() GAMES_SIZE=()
@@ -1222,12 +1241,12 @@ print_games_repo_plan() {
 }
 
 print_games_plan() {
-  printf 'Profile: games; mode: dry-run (offline, nothing is changed)\n'
+  printf 'Profile: %s; mode: dry-run (offline, nothing is changed)\n' "${PROFILE}"
   print_games_repo_plan_lines
   printf 'PLAN: stop unless http://192.168.1.11:8080 answers (the games come only from the LAN repository)\n'
   printf 'PLAN: %s\n' "$( (( NO_UPGRADE )) && echo 'no pacman -Syu (--no-upgrade): install against the existing sync databases' || echo 'pacman -Syu')"
   printf 'PLAN: every game game-packages publishes except tools, servers, libraries and runtimes (%s)\n' "${GAMES_EXCLUDE}"
-  printf '      and games held back until they work over the LAN (%s),\n' "${GAMES_HELD_BACK}"
+  printf '      %s,\n' "$(games_side_plan)"
   printf '      one alternative per game (installed first, then GOG, Steam, other sources), dropping the largest\n'
   printf '      until at least %s%% of the %s filesystem stays free; installed in transactions of up to\n' "${GAMES_RESERVE_PERCENT}" "${GAMES_TARGET}"
   printf '      %s GiB (a larger game alone) through a download cache on that filesystem, emptied after each\n' "$(( GAMES_BATCH_BYTES / 1024 / 1024 / 1024 ))"
@@ -1306,7 +1325,7 @@ run_games_check() {
   local sync_db name
   CHECK_DRIFT=0
   CHECK_CURRENT=0
-  printf 'Profile: games; mode: check (read-only)\n'
+  printf 'Profile: %s; mode: check (read-only)\n' "${PROFILE}"
   check_games_repo
   sync_db=$(game_packages_sync_db)
   if [[ ! -s ${sync_db} ]]; then
@@ -1435,7 +1454,7 @@ games_repo_reachable() {
 # is emptied after each transaction, so neither / nor the space check has to
 # hold the downloads. The games install from game-packages in batches
 # (install_games); the run stops if crossdock drops off the network.
-# setup_games_folder: the app-grid Games folder for the games and games-repo
+# setup_games_folder: the app-grid Games folder for the games, big-games and games-repo
 # profiles (the full profile installs it with the GNOME defaults).
 setup_games_folder() {
   log "GNOME Games folder"
@@ -1484,7 +1503,7 @@ run_games_repo_apply() {
 
 run_games_apply() {
   local sync_db name
-  log "Profile: games$( (( NO_UPGRADE )) && printf ' (--no-upgrade)' )"
+  log "Profile: ${PROFILE}$( (( NO_UPGRADE )) && printf ' (--no-upgrade)' )"
   log "Authenticating sudo"
   sudo -v || die "sudo authentication failed"
   games_sudo_keepalive
@@ -3196,7 +3215,7 @@ print_plan() {
 #--- Preflight --------------------------------------------------------------
 if [[ ${MODE} == dry-run ]]; then
   case ${PROFILE} in
-    games) print_games_plan ;;
+    games|big-games) print_games_plan ;;
     games-repo) print_games_repo_plan ;;
     *) print_plan ;;
   esac
@@ -3226,7 +3245,7 @@ if [[ ${PROFILE} == games-repo ]]; then
   run_games_repo_apply
   exit 0
 fi
-if [[ ${PROFILE} == games ]]; then
+if [[ ${PROFILE} == games || ${PROFILE} == big-games ]]; then
   [[ -r ${SELECT_GAMES_AWK} ]] || die "Game selector not found: ${SELECT_GAMES_AWK}"
   command -v bsdtar >/dev/null || die "bsdtar (libarchive) is required."
   WORK_DIR=$(mktemp -d)

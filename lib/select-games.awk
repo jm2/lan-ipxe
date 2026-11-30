@@ -1,5 +1,5 @@
-# select-games.awk - choose what the `games` profile installs from the LAN
-# game-packages repository. Shared by setup-arch-workstation.sh and
+# select-games.awk - choose what the `games` and `big-games` profiles install
+# from the LAN game-packages repository. Shared by setup-arch-workstation.sh and
 # setup-fedora-workstation.sh; setup-win11-workstation.ps1 carries the same
 # rules in Select-GamePackage. POSIX awk (mawk on Ubuntu CI, gawk on Arch and
 # Fedora).
@@ -16,9 +16,17 @@
 #   avail    free bytes on the filesystem the games install to (/opt)
 #   total    size in bytes of that filesystem
 #   reserve  percent of total that must stay free once everything installed
+#   split_at size in bytes from which a game is big (0 or unset: no split)
+#   side     "small" (games: big games left out) or "big" (big-games: only
+#            big games); unset selects everything
 #
 # Rules:
-#   - Everything the repository publishes except `exclude` is a candidate.
+#   - Everything the repository publishes except `exclude` is a candidate,
+#     limited to one side of the size split when `side` is set.
+#   - A game is big when its installed size is at least `split_at`. Its other
+#     sources (alternatives) are big too, and so is anything that needs
+#     something only big packages provide (its DLC, an engine for its data),
+#     so a game and its add-ons always land in the same profile.
 #   - Installed candidates are kept, so earlier choices win.
 #   - Alternatives of one game (declared conflicts or provides, or names
 #     that differ only in a trailing -gog/-steam/-archiveorg/-revoltio/-hib
@@ -133,6 +141,46 @@ function providers(n,   deps, k, m, o, out) {
   return out
 }
 
+function excluded(n) {
+  return exclude != "" && n ~ ("^(" exclude ")$")
+}
+
+# mark_big: isbig[] for every candidate on the big side of the split.
+function mark_big(   i, j, k, m, n, o, d, deps, changed, anyprov, allbig) {
+  if (split_at + 0 <= 0) return
+  for (i = 1; i <= nr; i++) {
+    n = rname[i]
+    if (!excluded(n) && rsize[n] >= split_at + 0) isbig[n] = 1
+  }
+  do {
+    changed = 0
+    for (i = 1; i <= nr; i++) {
+      n = rname[i]
+      if (excluded(n) || (n in isbig)) continue
+      for (j = 1; j <= nr; j++) {
+        o = rname[j]
+        if ((o in isbig) && alternatives(n, o)) { isbig[n] = 1; break }
+      }
+      if (!(n in isbig)) {
+        m = split(rdep[n], deps, " ")
+        for (k = 1; k <= m && !(n in isbig); k++) {
+          d = deps[k]
+          if (d == "") continue
+          anyprov = 0; allbig = 1
+          for (j = 1; j <= nr; j++) {
+            o = rname[j]
+            if (o == n || excluded(o) || !has(rprov[o], d)) continue
+            anyprov = 1
+            if (!(o in isbig)) { allbig = 0; break }
+          }
+          if (anyprov && allbig) isbig[n] = 1
+        }
+      }
+      if (n in isbig) changed = 1
+    }
+  } while (changed)
+}
+
 function need_bytes(   n, sum) {
   sum = 0
   for (n in fresh) sum += rsize[n]
@@ -140,9 +188,12 @@ function need_bytes(   n, sum) {
 }
 
 END {
+  mark_big()
   for (i = 1; i <= nr; i++) {
     n = rname[i]
-    if (exclude != "" && n ~ ("^(" exclude ")$")) continue
+    if (excluded(n)) continue
+    if (side == "small" && (n in isbig)) continue
+    if (side == "big" && !(n in isbig)) continue
     cand[n] = 1
     if (n in inst) chosen[n] = 1
   }

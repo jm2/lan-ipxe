@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Idempotent Windows 11 workstation setup with core, full, games and games-repo profiles.
+Idempotent Windows 11 workstation setup with core, full, games, big-games and games-repo profiles.
 
 .DESCRIPTION
 Replaces the former comtrya manifest win11_workstation.yaml (comtrya is
@@ -17,7 +17,10 @@ or full and touches nothing else: it installs GooGet from its GitHub
 release (step 7) and installs every game the LAN
 game-packages GooGet repo publishes for this machine, one source per game
 (GOG, then Steam, then any other), leaving out the largest when the set would
-leave less than 20% of the Program Files drive free. Each game is a separate
+leave less than 20% of the Program Files drive free. Games takes only the
+games under 50 GiB installed (estimated from the download size); big-games
+does the same for the games of 50 GiB or more, with their other sources and
+DLC. Each game is a separate
 googet install whose cached .goo is cleared afterwards (googet remove
 downloads it again when needed). Games-repo also stands alone and does only
 the games profile's setup steps: GooGet, googet.conf
@@ -95,9 +98,10 @@ Exit codes: 0 converged (or -DryRun), 1 error/failed install, 2 drift found by
 -Check.
 
 .PARAMETER WorkstationProfile
-core (default), full, games or games-repo; also accepted as -Profile. Full adds games/launchers
+core (default), full, games, big-games or games-repo; also accepted as -Profile. Full adds games/launchers
 and media extras. Games runs on its own: GooGet and every
-game in the LAN game-packages repo that fits. Games-repo runs on its own too: the same GooGet and
+game under 50 GiB in the LAN game-packages repo that fits. Big-games is the same for the
+games of 50 GiB or more. Games-repo runs on its own too: the same GooGet and
 repo setup, without installing any games.
 
 .PARAMETER Check
@@ -134,13 +138,16 @@ powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Check -N
 powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile games
 
 .EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile big-games
+
+.EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile games-repo
 #>
 [CmdletBinding()]
 param(
     # Not named $Profile: that would shadow the automatic $PROFILE variable.
     [Alias('Profile')]
-    [ValidateSet('core', 'full', 'games', 'games-repo')]
+    [ValidateSet('core', 'full', 'games', 'big-games', 'games-repo')]
     [string]$WorkstationProfile = 'core',
 
     [switch]$Check,
@@ -396,14 +403,14 @@ $GooGetRetiredRepos = @(
 # game's .goo download size times $GamesSizeFactor stands in (installed vs.
 # download ran 1.0-2.1x across the repo's games in 2026-11).
 $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary|gbe-hostname)$'
-# Games held back until they can be played over the LAN: DOOM (2016) and
-# DOOM Eternal (any source). Installed copies are left alone; install one by
-# hand with googet install if you want it anyway.
-$GamesHeldBackPattern = '^(doom2016|doom-eternal)-[a-z]+$'
+# The games profile takes the games under $GamesSplitBytes of estimated
+# installed size (download x $GamesSizeFactor), big-games the ones at or over
+# it, with their other sources, DLC and engines (Select-GamePackage).
+$GamesSplitBytes = 50GB
 $GamesReservePercent = 20
 $GamesSizeFactor = 1.25
 
-# The Desktop "Games" folder (full, games and games-repo profiles): copies of
+# The Desktop "Games" folder (full, games, big-games and games-repo profiles): copies of
 # the Start menu shortcuts of installed games, like the macOS Dock's Games
 # folder. Every shortcut under a Start menu folder named "Games (<repo>)" is
 # a game (game-packages GooGet packages, and crossdock games installed by
@@ -2735,7 +2742,13 @@ function Select-GamePackage {
         [Parameter(Mandatory = $true)][double]$Available,
         [Parameter(Mandatory = $true)][double]$Total,
         [Parameter(Mandatory = $true)][double]$ReservePercent,
-        [string]$ExcludePattern = ''
+        [string]$ExcludePattern = '',
+        # The size split: a package of $SplitBytes or more is big, and so are
+        # its alternatives and whatever needs something only big packages
+        # provide (DLC, engines). $Side 'small' leaves the big ones out, 'big'
+        # takes only them; '' (or $SplitBytes 0) selects everything.
+        [double]$SplitBytes = 0,
+        [ValidateSet('', 'small', 'big')][string]$Side = ''
     )
     $byName = [ordered]@{}
     foreach ($p in $Packages) {
@@ -2748,7 +2761,33 @@ function Select-GamePackage {
             Depends   = @($p.Depends | Where-Object { $_ })
         }
     }
-    $candidates = @($byName.Values | Where-Object { -not ($ExcludePattern -and $_.Name -match $ExcludePattern) })
+    $test = { param($a, $b) @($a | Where-Object { $b -contains $_ }).Count -gt 0 }
+    $alternatives = {
+        param($a, $b)
+        $key = Get-GameKey -Name $a.Name
+        ($key -ne $a.Name -and $key -eq (Get-GameKey -Name $b.Name)) -or
+            (& $test $a.Conflicts $b.Provides) -or (& $test $b.Conflicts $a.Provides)
+    }
+    $eligible = @($byName.Values | Where-Object { -not ($ExcludePattern -and $_.Name -match $ExcludePattern) })
+    $isBig = @{}
+    if ($SplitBytes -gt 0) {
+        foreach ($p in $eligible) { if ($p.Size -ge $SplitBytes) { $isBig[$p.Name] = $true } }
+        do {
+            $changed = $false
+            foreach ($p in $eligible) {
+                if ($isBig.ContainsKey($p.Name)) { continue }
+                $big = @($eligible | Where-Object { $isBig.ContainsKey($_.Name) -and (& $alternatives $p $_) }).Count -gt 0
+                if (-not $big) {
+                    foreach ($d in $p.Depends) {
+                        $providers = @($eligible | Where-Object { $_.Name -ne $p.Name -and $_.Provides -contains $d })
+                        if ($providers.Count -and -not @($providers | Where-Object { -not $isBig.ContainsKey($_.Name) }).Count) { $big = $true; break }
+                    }
+                }
+                if ($big) { $isBig[$p.Name] = $true; $changed = $true }
+            }
+        } while ($changed)
+    }
+    $candidates = @($eligible | Where-Object { $Side -eq '' -or (($Side -eq 'big') -eq $isBig.ContainsKey($_.Name)) })
     $candidateNames = @($candidates | ForEach-Object { $_.Name })
     $chosen = [ordered]@{}
     foreach ($c in $candidates) { if ($Installed -contains $c.Name) { $chosen[$c.Name] = $c } }
@@ -2760,13 +2799,6 @@ function Select-GamePackage {
         elseif ($byName.Contains($name)) { $byName[$name] }
         else { [pscustomobject]@{ Name = $name; Provides = @($name); Conflicts = @() } }
     })
-    $test = { param($a, $b) @($a | Where-Object { $b -contains $_ }).Count -gt 0 }
-    $alternatives = {
-        param($a, $b)
-        $key = Get-GameKey -Name $a.Name
-        ($key -ne $a.Name -and $key -eq (Get-GameKey -Name $b.Name)) -or
-            (& $test $a.Conflicts $b.Provides) -or (& $test $b.Conflicts $a.Provides)
-    }
     $order = @($candidates | Where-Object { $Installed -notcontains $_.Name } |
         Sort-Object -Property @{ Expression = { Get-GameSourceRank -Name $_.Name } }, @{ Expression = { $_.Name } })
     $reasons = [ordered]@{}
@@ -2982,7 +3014,8 @@ function Get-GameSelection {
     if (-not $Catalog.Count) { throw "$GooGetRepoUrl lists no packages for this machine" }
     $drive = Get-GameDrive
     $selection = Select-GamePackage -Packages $Catalog -Installed $installed -InstalledSpecs $installedSpecs `
-        -Available $drive.Available -Total $drive.Total -ReservePercent $GamesReservePercent -ExcludePattern "$GamesExcludePattern|$GamesHeldBackPattern"
+        -Available $drive.Available -Total $drive.Total -ReservePercent $GamesReservePercent -ExcludePattern $GamesExcludePattern `
+        -SplitBytes $GamesSplitBytes -Side $(if ($WorkstationProfile -eq 'big-games') { 'big' } else { 'small' })
     $selection | Add-Member -NotePropertyName Drive -NotePropertyValue $drive
     $selection | Add-Member -NotePropertyName Catalog -NotePropertyValue $Catalog
     return $selection
@@ -3066,7 +3099,9 @@ function Write-GameProfilePlan {
     Write-Step 'Plan (offline; nothing is queried or changed)'
     Write-GameRepoSetupPlan
     Write-Note "Games: every package in $GooGetRepoUrl for this machine except $GamesExcludePattern"
-    Write-Note "    and games held back until they work over the LAN ($GamesHeldBackPattern),"
+    $gib = [int]($GamesSplitBytes / 1GB)
+    if ($WorkstationProfile -eq 'big-games') { Write-Note "    of $gib GiB or more installed, estimated (-Profile games has the rest)," }
+    else { Write-Note "    under $gib GiB installed, estimated (-Profile big-games has the larger ones)," }
     Write-Note '    one source per game (installed first, then GOG, Steam, other sources), dropping the largest until at'
     Write-Note "    least $GamesReservePercent% of the Program Files drive stays free (size: .goo download x $GamesSizeFactor);"
     Write-Note '    installed games updated first; one googet install per game from that repo only (-sources),'
@@ -3074,7 +3109,7 @@ function Write-GameProfilePlan {
     Write-DesktopGamesPlan
 }
 
-# GooGet and its repo configuration, shared by the games and games-repo
+# GooGet and its repo configuration, shared by the games, big-games and games-repo
 # checks. Returns the googet install, or $null.
 function Invoke-GameRepoCheck {
     Write-Step 'GooGet'
@@ -3101,7 +3136,7 @@ function Invoke-GameProfileCheck {
     Write-GameSpace -Selection $selection
 }
 
-# The setup shared by the games and games-repo profiles: GooGet and its
+# The setup shared by the games, big-games and games-repo profiles: GooGet and its
 # game-packages repo. Returns the googet install; throws when googet is
 # unusable.
 function Invoke-GameRepoSetup {
@@ -3321,7 +3356,7 @@ function Invoke-DesktopGamesFolder {
     return $result
 }
 
-# The apply step shared by the full, games and games-repo profiles.
+# The apply step shared by the full, games, big-games and games-repo profiles.
 function Invoke-DesktopGamesStep {
     Write-Step "Desktop $DesktopGamesFolderName folder (installed games' Start menu shortcuts)"
     $result = [pscustomobject]@{ Added = 0; Updated = 0; Removed = 0; Kept = @(); Failed = @() }
@@ -3401,7 +3436,7 @@ if ($WorkstationProfile -eq 'full') {
 }
 Write-Step "Profile: $WorkstationProfile; mode: $mode"
 
-#--- games and games-repo: profiles of their own ------------------------------
+#--- games, big-games and games-repo: profiles of their own -------------------
 if ($WorkstationProfile -eq 'games-repo') {
     if ($DryRun) {
         Write-GameRepoProfilePlan
@@ -3429,7 +3464,7 @@ if ($WorkstationProfile -eq 'games-repo') {
     if ($desktopGamesResult.Failed.Count) { exit 1 }
     exit 0
 }
-if ($WorkstationProfile -eq 'games') {
+if ($WorkstationProfile -in @('games', 'big-games')) {
     if ($DryRun) {
         Write-GameProfilePlan
         exit 0
@@ -3450,7 +3485,7 @@ if ($WorkstationProfile -eq 'games') {
     $gamesResult = Invoke-GameProfile -NoUpgrade:$NoUpgrade
     $desktopGamesResult = Invoke-DesktopGamesStep
     Write-Step 'Summary'
-    Write-Note "games: $($gamesResult.Installed) installed now, $($gamesResult.Kept) already installed, $($gamesResult.Skipped) skipped, $($gamesResult.Failed.Count) failed"
+    Write-Note "$($WorkstationProfile): $($gamesResult.Installed) installed now, $($gamesResult.Kept) already installed, $($gamesResult.Skipped) skipped, $($gamesResult.Failed.Count) failed"
     if ($gamesResult.Failed.Count) { Write-Note "failed: $($gamesResult.Failed -join ', ')" }
     Write-DesktopGamesSummary -Result $desktopGamesResult
     if ($gamesResult.Failed.Count -or $desktopGamesResult.Failed.Count) { exit 1 }

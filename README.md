@@ -195,9 +195,8 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   of core or full: it sets up only the LAN game-packages repository (on Arch also
   `[multilib]`; on Windows GooGet) and installs
   every game the repository publishes for that platform and architecture. Tools,
-  servers, libraries and runtimes are left out (games pull in what they need). DOOM (2016) and DOOM
-  Eternal are held back too, from any source, until they can be played over the LAN.
-  Installed copies are left alone, and you can still install either by hand. Where a
+  servers, libraries and runtimes are left out (games pull in what they need). It takes only
+  the games under 50 GiB installed; the larger ones belong to big-games. Where a
   game comes from several sources, an installed copy is kept and otherwise GOG wins,
   then Steam, then archive.org and the rest (`lib/select-games.awk`; the Windows
   script mirrors it). The largest games are left out until at least 20% of the
@@ -210,6 +209,13 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   set twice; on Windows `googet remove` downloads a game again when it needs it. The profile stops when enthoo
   is unreachable. `--check` lists the games that would still install and why the
   others are skipped.
+- `--profile big-games` (Arch, Fedora, Windows) — the games profile for the games of
+  50 GiB or more installed (currently the Call of Duty titles, GRID (2019), DOOM (2016) and
+  DOOM Eternal). The rest of a big game goes with it: its other sources (a smaller Steam copy
+  of a big GOG game), its DLC, and engines whose data only it provides. That way a game and its
+  add-ons always land in the same profile, and the two profiles never install the same game.
+  It does the same repository setup, source order, 20%-free rule, firewall policy and Games
+  folder as games. Windows estimates installed size as download size × 1.25.
 - `--profile games-repo` (Arch, Fedora, Windows): also a profile of its own. It does
   only the games profile's setup: the game-packages repository and its pinned key
   (on Arch also `[multilib]` and a `pacman -Syu` so both sync, which `--no-upgrade`
@@ -253,7 +259,7 @@ for software with its own COPR. Fedora and Arch also install Switchworks, the co
 the release's published SHA-256 and installed with `pacman -U`). Fedora and Arch also install Cockpit with file management, package
 updates, Podman containers, and storage/LVM support, and start `cockpit.socket` for access at `https://localhost:9090`.
 Before their first `dnf` or `pacman` call, every Fedora and Arch workstation profile
-(games and games-repo included) points the distro repositories at Purdue's RCAC mirror:
+(games, big-games and games-repo included) points the distro repositories at Purdue's RCAC mirror:
 Fedora's `fedora` and `updates` repositories get `plug-mirror.rcac.purdue.edu` base URLs
 with the metalink cleared (`/etc/dnf/repos.override.d/80-rcac-mirror.repo`, the managed
 equivalent of `dnf config-manager setopt`), and Arch's `/etc/pacman.d/mirrorlist` lists
@@ -271,7 +277,7 @@ is loaded into the adapter's PHY RAM at every probe and nothing is flashed, so d
 (and rebuilding the initramfs) reverts it. Check it with `ethtool -i <iface>`
 (`firmware-version: rtl8159-1 v2.22.1 2026/06/03`) and `ethtool <iface>` (`Speed: 10000Mb/s`).
 
-On GNOME (Fedora and Arch), full, games and games-repo runs add a **Games** folder to
+On GNOME (Fedora and Arch), full, games, big-games and games-repo runs add a **Games** folder to
 the app grid, the counterpart of the macOS Dock's Games folder. It is defined in
 `/etc/dconf/db/local.d/30-games-folder` and gathers every launcher in the freedesktop
 `Game` category, so game-packages games, Flatpaks, and games installed by hand from
@@ -491,7 +497,7 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   and Google Drive from WinGet, plus Apple Music and Apple TV from the Microsoft Store
   (WinGet's `msstore` source; per-user apps, installed for the account running apply).
   iTunes is no longer installed; an existing copy is left in place.
-  Full, games and games-repo runs keep a `Games` folder on your Desktop (the counterpart
+  Full, games, big-games and games-repo runs keep a `Games` folder on your Desktop (the counterpart
   of the macOS Dock's Games folder): copies of every Start menu shortcut under a
   `Games (*)` folder (game-packages GooGet games, including crossdock games installed by
   hand outside the script), plus these shortcuts when installed: full's WinGet games and

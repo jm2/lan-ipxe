@@ -137,10 +137,10 @@ GAME_PACKAGES_KEY_FILE=/etc/pki/rpm-gpg/RPM-GPG-KEY-game-packages
 # GAMES_RESERVE_PERCENT of the filesystem holding GAMES_TARGET free.
 SELECT_GAMES_AWK=${SCRIPT_DIR}/lib/select-games.awk
 GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|netatalk-appletalk|owntone-server|geysermc-bin|knockoutcity-server|agelanserver(-companion)?-bin|gamelaunch|gbe-fork-bin|xlln-bin|wine-ipv6only|umu-launcher|steamcmd|gconf|gtk2|openssl-1[.]0|xf86miscproto|lib[a-z0-9_.+-]*'
-# Games held back from the games profile until they can be played over the
-# LAN: DOOM (2016) and DOOM Eternal (any source). Installed copies are left
-# alone. Install one by hand from game-packages if you want it anyway.
-GAMES_HELD_BACK='doom2016-wine-[a-z]+|doom-eternal-wine-[a-z]+'
+# The games profile takes the games under GAMES_SPLIT_BYTES of installed size,
+# big-games the ones at or over it (with their other sources, DLC and
+# engines; see lib/select-games.awk).
+GAMES_SPLIT_BYTES=$(( 50 * 1024 * 1024 * 1024 ))
 GAMES_TARGET=/opt
 GAMES_RESERVE_PERCENT=20
 # Consecutive games share one transaction up to this many bytes.
@@ -537,7 +537,7 @@ die()  { printf '\033[1;31m==> ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<USAGE
-Usage: ${0##*/} [--profile core|full|games|games-repo] [--check | --dry-run] [--no-upgrade]
+Usage: ${0##*/} [--profile core|full|games|big-games|games-repo] [--check | --dry-run] [--no-upgrade]
        [--wazuh-manager HOST]
        ${0##*/} -h|--help
 
@@ -551,7 +551,10 @@ privileged steps); safe to re-run at any time.
   --profile games on its own (not on top of core/full): the LAN
                   game-packages repo and every game it publishes for this
                   architecture (GOG before Steam before other sources),
-                  leaving at least ${GAMES_RESERVE_PERCENT}% of the ${GAMES_TARGET} filesystem free
+                  leaving at least ${GAMES_RESERVE_PERCENT}% of the ${GAMES_TARGET} filesystem free;
+                  only games under $(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 )) GiB installed
+  --profile big-games
+                  the games profile for the games of $(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 )) GiB installed or more
   --profile games-repo
                   on its own: only the game-packages repo setup of the games
                   profile; installs no games and nothing from core/full
@@ -578,9 +581,9 @@ while (( $# )); do
   case $1 in
     -h|--help) usage; exit 0 ;;
     --profile)
-      (( $# >= 2 )) || { usage >&2; die "--profile requires core, full, games or games-repo"; }
+      (( $# >= 2 )) || { usage >&2; die "--profile requires core, full, games, big-games or games-repo"; }
       case $2 in
-        core|full|games|games-repo) PROFILE=$2 ;;
+        core|full|games|big-games|games-repo) PROFILE=$2 ;;
         *) usage >&2; die "Invalid profile: $2" ;;
       esac
       shift ;;
@@ -2373,7 +2376,7 @@ rtl8159_firmware_current() {
   fi
 }
 
-# The app-grid Games folder (full, games and games-repo profiles) gathers
+# The app-grid Games folder (full, games, big-games and games-repo profiles) gathers
 # every launcher in the freedesktop Game category, whatever installed it:
 # game-packages, Flathub, or a package installed by hand. Dash to Dock cannot
 # pin a folder, so, as with the macOS Dock's Games folder, the games stay out
@@ -2415,7 +2418,7 @@ render_games_folder() {
     || vendor=${GAMES_FOLDER_VENDOR_FALLBACK}
   [[ -n ${vendor} ]] || vendor=${GAMES_FOLDER_VENDOR_FALLBACK}
   cat <<KEYFILE
-# Managed by the workstation setup (full, games and games-repo profiles):
+# Managed by the workstation setup (full, games, big-games and games-repo profiles):
 # an app-grid Games folder holding every launcher in the Game category.
 [org/gnome/desktop/app-folders]
 folder-children=$(games_folder_children "${vendor}")
@@ -2684,6 +2687,21 @@ games_target_dir() {
   printf '%s\n' "${dir}"
 }
 
+# games_side: which side of the size split the profile installs.
+games_side() {
+  if [[ ${PROFILE:-games} == big-games ]]; then printf 'big\n'; else printf 'small\n'; fi
+}
+
+# games_side_plan: the size split in words, for the plans.
+games_side_plan() {
+  local gib=$(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 ))
+  if [[ $(games_side) == big ]]; then
+    printf 'only games of %s GiB installed or more (--profile games has the rest)' "${gib}"
+  else
+    printf 'only games under %s GiB installed (--profile big-games has the larger ones)' "${gib}"
+  fi
+}
+
 # select_games <records-command...>: runs lib/select-games.awk on the
 # command's output against the free space of GAMES_TARGET's filesystem and
 # fills GAMES_KEEP, GAMES_INSTALL (dependency order), GAMES_NEEDS (per game,
@@ -2701,7 +2719,8 @@ select_games() {
   read -r total avail <<<"${df_line}"
   records=$("$@") || die "could not read the game-packages metadata"
   grep -q '^R' <<<"${records}" || die "the game-packages metadata lists no packages"
-  output=$(awk -v exclude="${GAMES_EXCLUDE}|${GAMES_HELD_BACK}" -v avail="${avail}" -v total="${total}" \
+  output=$(awk -v exclude="${GAMES_EXCLUDE}" -v avail="${avail}" -v total="${total}" \
+    -v split_at="${GAMES_SPLIT_BYTES}" -v side="$(games_side)" \
     -v reserve="${GAMES_RESERVE_PERCENT}" -f "${SELECT_GAMES_AWK}" <<<"${records}") \
     || die "could not select the games from the game-packages repository"
   GAMES_KEEP=() GAMES_INSTALL=() GAMES_SKIP=() GAMES_SPACE='' GAMES_NEEDS=() GAMES_SIZE=()
@@ -2738,12 +2757,12 @@ print_games_repo_plan_lines() {
   printf '      dconf update; add it to a saved user folder list and drop retired game launchers from a saved dock\n'
 }
 print_games_plan() {
-  printf 'Profile: games; mode: dry-run (offline; no sudo, network, or writes)\n'
+  printf 'Profile: %s; mode: dry-run (offline; no sudo, network, or writes)\n' "${PROFILE}"
   print_games_repo_plan_lines
   printf 'PLAN: stop unless http://192.168.1.11:8080 answers (the games come only from the LAN repository)\n'
   printf 'PLAN: %s\n' "$( (( NO_UPGRADE )) && echo 'installed games kept at their versions (--no-upgrade)' || echo 'dnf upgrade --from-repo game-packages <installed games> (the rest of the system is left alone)')"
   printf 'PLAN: every game game-packages publishes for %s except tools, servers, libraries and runtimes (%s)\n' "${ARCH}" "${GAMES_EXCLUDE}"
-  printf '      and games held back until they work over the LAN (%s),\n' "${GAMES_HELD_BACK}"
+  printf '      %s,\n' "$(games_side_plan)"
   printf '      one alternative per game (installed first, then GOG, Steam, other sources), dropping the largest\n'
   printf '      until at least %s%% of the %s filesystem stays free; installed in transactions of up to\n' "${GAMES_RESERVE_PERCENT}" "${GAMES_TARGET}"
   printf '      %s GiB (a larger game alone) without weak dependencies, through a dnf cache on that filesystem\n' "$(( GAMES_BATCH_BYTES / 1024 / 1024 / 1024 ))"
@@ -2813,7 +2832,7 @@ run_games_repo_check() {
 run_games_check() {
   local name
   CHECK_DRIFT=0
-  printf 'Profile: games; mode: check (read-only)\n'
+  printf 'Profile: %s; mode: check (read-only)\n' "${PROFILE}"
   check_games_repo
   if ! game_packages_primary_xml >/dev/null; then
     check_report DRIFT "game-packages metadata: not cached (apply fetches it on the LAN)"
@@ -3013,7 +3032,7 @@ games_clear_downloads() {
 # downloads are cleared after every attempt, so neither / nor the space check
 # has to hold the whole set twice. The run stops if crossdock drops off the
 # network.
-# setup_games_repo: the repository setup shared by games and games-repo:
+# setup_games_repo: the repository setup shared by games, big-games and games-repo:
 # the tools ensure_game_packages_repo needs, then the repository itself.
 setup_games_repo() {
   local prereqs=()
@@ -3039,7 +3058,7 @@ apply_rcac_mirror() {
   put_file -s "${FILES}/etc/dnf/repos.override.d/80-rcac-mirror.repo" /etc/dnf/repos.override.d/80-rcac-mirror.repo
 }
 
-# setup_games_folder: the app-grid Games folder for the games and games-repo
+# setup_games_folder: the app-grid Games folder for the games, big-games and games-repo
 # profiles (the full profile installs it with the GNOME defaults).
 setup_games_folder() {
   log "GNOME Games folder"
@@ -3075,7 +3094,7 @@ run_games_repo_apply() {
 
 run_games_apply() {
   local name
-  log "Fedora ${FEDORA_VERSION} on ${ARCH} (profile: games$( (( NO_UPGRADE )) && echo '; --no-upgrade'))"
+  log "Fedora ${FEDORA_VERSION} on ${ARCH} (profile: ${PROFILE}$( (( NO_UPGRADE )) && echo '; --no-upgrade'))"
   log "Authenticating sudo"
   sudo -v || die "sudo authentication failed"
   games_sudo_keepalive
@@ -3658,9 +3677,9 @@ check_state() {
   printf 'Result: converged\n'
 }
 
-if [[ ${PROFILE} == games || ${PROFILE} == games-repo ]]; then
+if [[ ${PROFILE} == games || ${PROFILE} == big-games || ${PROFILE} == games-repo ]]; then
   if [[ ${MODE} == dry-run ]]; then
-    if [[ ${PROFILE} == games ]]; then print_games_plan; else print_games_repo_plan; fi
+    if [[ ${PROFILE} != games-repo ]]; then print_games_plan; else print_games_repo_plan; fi
     exit 0
   fi
   [[ ${EUID} -ne 0 ]] || die "Run as your normal user, not root (sudo is used where needed)."
@@ -3671,7 +3690,7 @@ if [[ ${PROFILE} == games || ${PROFILE} == games-repo ]]; then
   command -v rpm >/dev/null || die "rpm is required."
   if [[ ${MODE} == check ]]; then
     check_status=0
-    if [[ ${PROFILE} == games ]]; then
+    if [[ ${PROFILE} != games-repo ]]; then
       run_games_check || check_status=$?
     else
       run_games_repo_check || check_status=$?
@@ -3688,7 +3707,7 @@ if [[ ${PROFILE} == games || ${PROFILE} == games-repo ]]; then
     rm -rf "${WORK_DIR}"
   }
   trap cleanup EXIT
-  if [[ ${PROFILE} == games ]]; then run_games_apply; else run_games_repo_apply; fi
+  if [[ ${PROFILE} != games-repo ]]; then run_games_apply; else run_games_repo_apply; fi
   exit 0
 fi
 
