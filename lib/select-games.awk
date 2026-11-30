@@ -26,7 +26,9 @@
 #   - A game is big when its installed size is at least `split_at`. Its other
 #     sources (alternatives) are big too, and so is anything that needs
 #     something only big packages provide (its DLC, an engine for its data),
-#     so a game and its add-ons always land in the same profile.
+#     and so is a <game>-dlcN named after a big <game> (GooGet packages declare
+#     no dependencies), so a game and its add-ons always land in the same
+#     profile.
 #   - Installed candidates are kept, so earlier choices win.
 #   - Alternatives of one game (declared conflicts or provides, or names
 #     that differ only in a trailing -gog/-steam/-archiveorg/-revoltio/-hib
@@ -146,7 +148,7 @@ function excluded(n) {
 }
 
 # mark_big: isbig[] for every candidate on the big side of the split.
-function mark_big(   i, j, k, m, n, o, d, deps, changed, anyprov, allbig) {
+function mark_big(   i, j, k, m, n, o, d, deps, changed, anyprov, allbig, base) {
   if (split_at + 0 <= 0) return
   for (i = 1; i <= nr; i++) {
     n = rname[i]
@@ -160,6 +162,10 @@ function mark_big(   i, j, k, m, n, o, d, deps, changed, anyprov, allbig) {
       for (j = 1; j <= nr; j++) {
         o = rname[j]
         if ((o in isbig) && alternatives(n, o)) { isbig[n] = 1; break }
+      }
+      if (!(n in isbig) && match(n, /-dlc[0-9]+$/)) {
+        base = substr(n, 1, RSTART - 1)
+        if (base in isbig) isbig[n] = 1
       }
       if (!(n in isbig)) {
         m = split(rdep[n], deps, " ")

@@ -62,6 +62,7 @@ big_records() {
     grid2019-wine-gog $((55 * GB)) grid2019 grid2019 '' \
     grid2019-wine-steam $((45 * GB)) grid2019 grid2019 '' \
     grid2019-gog-dlc1 $((GB / 10)) '' '' grid2019-wine-gog \
+    doom-eternal-wine-gog-dlc1 1000 '' '' '' \
     bigengine-data-gog $((60 * GB)) bigengine-data bigengine-data '' \
     bigengine $((GB / 100)) '' '' bigengine-data \
     edge-wine-gog $((50 * GB)) '' '' ''
@@ -72,7 +73,7 @@ test_split() {
   small=$(big_records | select_games $((10000 * GB)) $((20000 * GB)) small | awk '$1 == "install" { print $2 }' | sort)
   big=$(big_records | select_games $((10000 * GB)) $((20000 * GB)) big | awk '$1 == "install" { print $2 }' | sort)
   all=$(big_records | select_games $((10000 * GB)) $((20000 * GB)) | awk '$1 == "install" { print $2 }' | sort)
-  for name in doom2016-wine-gog doom-eternal-wine-gog grid2019-wine-gog grid2019-gog-dlc1 bigengine-data-gog bigengine edge-wine-gog; do
+  for name in doom2016-wine-gog doom-eternal-wine-gog doom-eternal-wine-gog-dlc1 grid2019-wine-gog grid2019-gog-dlc1 bigengine-data-gog bigengine edge-wine-gog; do
     grep -qx "${name}" <<<"${big}" || fail "big-games installs ${name} (got: $(tr '\n' ' ' <<<"${big}"))"
     ! grep -qx "${name}" <<<"${small}" || fail "games leaves out ${name}"
   done

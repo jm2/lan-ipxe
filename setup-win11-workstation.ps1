@@ -2745,7 +2745,8 @@ function Select-GamePackage {
         [string]$ExcludePattern = '',
         # The size split: a package of $SplitBytes or more is big, and so are
         # its alternatives and whatever needs something only big packages
-        # provide (DLC, engines). $Side 'small' leaves the big ones out, 'big'
+        # provide (DLC, engines), as is a <game>-dlcN named after a big <game>
+        # (.goo packages declare no dependencies). $Side 'small' leaves the big ones out, 'big'
         # takes only them; '' (or $SplitBytes 0) selects everything.
         [double]$SplitBytes = 0,
         [ValidateSet('', 'small', 'big')][string]$Side = ''
@@ -2777,6 +2778,7 @@ function Select-GamePackage {
             foreach ($p in $eligible) {
                 if ($isBig.ContainsKey($p.Name)) { continue }
                 $big = @($eligible | Where-Object { $isBig.ContainsKey($_.Name) -and (& $alternatives $p $_) }).Count -gt 0
+                if (-not $big -and $p.Name -match '^(.+)-dlc\d+$') { $big = $isBig.ContainsKey($Matches[1]) }
                 if (-not $big) {
                     foreach ($d in $p.Depends) {
                         $providers = @($eligible | Where-Object { $_.Name -ne $p.Name -and $_.Provides -contains $d })

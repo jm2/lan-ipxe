@@ -212,7 +212,8 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
 - `--profile big-games` (Arch, Fedora, Windows) — the games profile for the games of
   50 GiB or more installed (currently the Call of Duty titles, GRID (2019), DOOM (2016) and
   DOOM Eternal). The rest of a big game goes with it: its other sources (a smaller Steam copy
-  of a big GOG game), its DLC, and engines whose data only it provides. That way a game and its
+  of a big GOG game), its DLC (by dependency, or by a `<game>-dlcN` name, since GooGet
+  packages declare no dependencies), and engines whose data only it provides. That way a game and its
   add-ons always land in the same profile, and the two profiles never install the same game.
   It does the same repository setup, source order, 20%-free rule, firewall policy and Games
   folder as games. Windows estimates installed size as download size × 1.25.

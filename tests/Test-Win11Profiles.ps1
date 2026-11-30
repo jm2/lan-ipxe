@@ -226,6 +226,8 @@ $splitCatalog = @($catalog) + @(
     (Get-TestGame 'grid2019-gog' 55GB),
     (Get-TestGame 'grid2019-steam' 45GB),
     (Get-TestGame 'grid2019-gog-dlc1' 100MB @() @() @('grid2019-gog')),
+    (Get-TestGame 'doom-eternal-gog-dlc1' 1KB),
+    (Get-TestGame 'wreckfest-gog-dlc2' 1KB),
     (Get-TestGame 'bigengine-data-gog' 60GB @('bigengine-data')),
     (Get-TestGame 'bigengine' 10MB @() @() @('bigengine-data')),
     (Get-TestGame 'edge-gog' 50GB)
@@ -234,10 +236,10 @@ $splitArgs = @{ Packages = $splitCatalog; Installed = @(); Available = 10TB; Tot
 $small = @((Select-GamePackage @splitArgs -Side small).Install | ForEach-Object { $_.Name })
 $bigSide = @((Select-GamePackage @splitArgs -Side big).Install | ForEach-Object { $_.Name })
 $everything = @((Select-GamePackage @splitArgs).Install | ForEach-Object { $_.Name })
-foreach ($name in @('doom2016-gog', 'doom-eternal-gog', 'grid2019-gog', 'grid2019-gog-dlc1', 'bigengine-data-gog', 'bigengine', 'edge-gog')) {
+foreach ($name in @('doom2016-gog', 'doom-eternal-gog', 'doom-eternal-gog-dlc1', 'grid2019-gog', 'grid2019-gog-dlc1', 'bigengine-data-gog', 'bigengine', 'edge-gog')) {
     Assert-True ($bigSide -contains $name -and $small -notcontains $name) "$name is a big game"
 }
-foreach ($name in @('aoe3de-steam', 'wreckfest-gog', 'doom3-data-gog', 'ut2004-bin')) {
+foreach ($name in @('aoe3de-steam', 'wreckfest-gog', 'wreckfest-gog-dlc2', 'doom3-data-gog', 'ut2004-bin')) {
     Assert-True ($small -contains $name -and $bigSide -notcontains $name) "$name stays in the games profile"
 }
 Assert-True ($small -notcontains 'grid2019-steam') 'a small source of a big game stays out of the games profile'
