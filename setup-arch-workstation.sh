@@ -20,7 +20,7 @@
 # before Steam before other sources, and the largest are left out when the
 # set would leave less than 20% of the /opt filesystem free), and opens every
 # game's hosting/discovery ports to the LAN through the firewalld policy
-# workstation-lan-games once core/full has set up firewalld. games-repo also
+# workstation-games once core/full has set up firewalld. games-repo also
 # stands alone and does only the games profile's repository setup ([multilib],
 # the game-packages repository and its key, then pacman -Syu so both sync):
 # no games, no firewall policy, nothing from core or full.
@@ -90,7 +90,7 @@
 #      source-bound workstation-lan zone for the LAN 192.168.0.0/23 (plus its
 #      IPv6 ULA prefix and link-local) and the SD-WAN 192.168.2.0/23 with the profile's LAN services (full adds
 #      Cro-Mag Rally's; the games profile opens every game's through its
-#      own workstation-lan-games policy once core/full has set up firewalld)
+#      own workstation-games policy once core/full has set up firewalld)
 #  10. auditd (Arch's kernel builds CONFIG_AUDIT=y, so no audit=1 kernel
 #      parameter is needed and /etc/default/grub stays untouched) with curated
 #      high-signal rules (identity/auth, sudoers, sshd, unit/cron/shell-rc
@@ -2629,7 +2629,24 @@ render_lan_zone() {
 # files/etc/firewalld/services/game-*.xml (the file name is the service name).
 # full adds the one it installs (Cro-Mag Rally) to the zone above; the
 # standalone games profile opens all of them through render_games_policy.
-GAMES_FIREWALL_POLICY=workstation-lan-games
+# firewalld limits policy names to 18 characters. The policy was first named
+# workstation-lan-games (21), which firewalld refuses: the games profile could
+# not open its ports, and once that file exists firewalld drops the whole user
+# configuration (zones included) on its next start and runs on stock settings.
+# Every firewall step removes the old file (retire_invalid_games_policy).
+GAMES_FIREWALL_POLICY=workstation-games
+RETIRED_GAMES_FIREWALL_POLICY=workstation-lan-games
+RETIRED_GAMES_POLICY_FILE=/etc/firewalld/policies/${RETIRED_GAMES_FIREWALL_POLICY}.xml
+
+# retire_invalid_games_policy: remove the invalid policy file earlier runs
+# wrote; sets FIREWALL_CHANGED so the caller reloads firewalld.
+retire_invalid_games_policy() {
+  local old=${RETIRED_GAMES_POLICY_FILE}
+  [[ -e ${old} || -L ${old} ]] || return 0
+  sudo rm -f -- "${old}" || die "could not remove ${old}"
+  FIREWALL_CHANGED=1
+  note "${old}: removed (an invalid policy name that made firewalld ignore its configuration)"
+}
 
 # game_firewall_services: the game service names, sorted in the C locale so
 # every rendering that lists them is deterministic.
@@ -2705,6 +2722,9 @@ games_firewall_ready() {
 # check_games_firewall: --check mirror of apply_games_firewall.
 check_games_firewall() {
   local -a services
+  if [[ -e ${RETIRED_GAMES_POLICY_FILE} ]]; then
+    report DRIFT "${RETIRED_GAMES_POLICY_FILE}: invalid policy name (firewalld ignores its whole configuration); removed on apply"
+  fi
   if ! games_firewall_ready; then
     report NOTE "firewall: no running firewalld with a workstation-lan zone (core/full sets it up); game ports not managed"
     return 0
@@ -2734,6 +2754,13 @@ apply_games_firewall() {
   local -a services
   local running
   log "Firewall (policy ${GAMES_FIREWALL_POLICY}: game ports for the workstation-lan sources)"
+  # Before the readiness check: the invalid file can be why the workstation-lan
+  # zone is missing (firewalld fell back to its stock configuration).
+  FIREWALL_CHANGED=0
+  retire_invalid_games_policy
+  if (( FIREWALL_CHANGED )) && systemctl is-active --quiet firewalld.service; then
+    sudo firewall-cmd --reload >/dev/null || die "firewalld could not reload after removing the invalid games policy"
+  fi
   if ! games_firewall_ready; then
     warn "firewalld is not running with a workstation-lan zone; game ports not opened (run the core or full profile first)"
     return 0
@@ -2994,6 +3021,9 @@ check_security_state() {
     report CURRENT "/etc/firewalld/zones/workstation-lan.xml (rendered)"
   else
     report DRIFT "/etc/firewalld/zones/workstation-lan.xml: differs from the rendered zone"
+  fi
+  if [[ -e ${RETIRED_GAMES_POLICY_FILE} ]]; then
+    report DRIFT "${RETIRED_GAMES_POLICY_FILE}: invalid policy name (firewalld ignores its whole configuration); removed on apply"
   fi
   check_game_firewall_services
   for unit in clamav-freshclam.service clamav-daemon.service \
@@ -3746,6 +3776,7 @@ if pacman -Q ufw &>/dev/null; then
   warn "ufw is installed; firewalld does not merge with other firewall front-ends. Remove ufw or keep exactly one enabled."
 fi
 FIREWALL_CHANGED=0
+retire_invalid_games_policy
 put_file -s "${FILES}/etc/firewalld/zones/workstation.xml" /etc/firewalld/zones/workstation.xml
 (( PUT_FILE_CHANGED )) && FIREWALL_CHANGED=1
 render_lan_zone "${FIREWALL_LAN_SERVICES[@]}" >"${WORK_DIR}/workstation-lan.xml"

@@ -437,6 +437,42 @@ test_games_firewall_steam() {
   done
 }
 
+# firewalld refuses policy names over 18 characters (and then ignores its
+# whole user configuration), so every policy the scripts write must fit; the
+# invalid policy earlier runs wrote is removed and reported.
+test_firewalld_policy_names() {
+  local script name
+  for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
+    (
+      set --
+      rpm() { [[ $1 == -E ]] && printf '45\n'; }
+      # shellcheck disable=SC1090
+      source <(sed '/^#--- Preflight/,$d' "${REPO_ROOT}/${script}")
+      (( ${#GAMES_FIREWALL_POLICY} <= 18 )) || fail "${script}: policy ${GAMES_FIREWALL_POLICY} exceeds firewalld's 18 characters"
+      [[ ${GAMES_FIREWALL_POLICY} != "${RETIRED_GAMES_FIREWALL_POLICY}" ]] || fail "${script}: the invalid policy name is still in use"
+      local log=${TEST_ROOT}/retire.log
+      : >"${log}"
+      note() { :; }
+      sudo() { printf '%s\n' "$*" >>"${log}"; command "$@"; }
+      RETIRED_GAMES_POLICY_FILE=${TEST_ROOT}/workstation-lan-games.xml
+      : >"${RETIRED_GAMES_POLICY_FILE}"
+      FIREWALL_CHANGED=0
+      retire_invalid_games_policy
+      [[ ! -e ${RETIRED_GAMES_POLICY_FILE} ]] && (( FIREWALL_CHANGED == 1 )) \
+        || fail "${script}: the invalid games policy file is not removed"
+      FIREWALL_CHANGED=0
+      retire_invalid_games_policy
+      (( FIREWALL_CHANGED == 0 )) || fail "${script}: removing a missing file reloads firewalld"
+      # Both firewall steps (games and core/full) retire it.
+      [[ $(grep -c '^ *retire_invalid_games_policy$' "${REPO_ROOT}/${script}") == 2 ]] \
+        || fail "${script}: retire_invalid_games_policy is not called by both firewall steps"
+    )
+  done
+  for name in $(grep -oE 'policies/lan-ipxe-[a-z-]+\.xml' "${REPO_ROOT}/update-pxe-images.sh" | sed 's|policies/||; s|\.xml$||' | sort -u); do
+    (( ${#name} <= 18 )) || fail "update-pxe-images.sh: policy ${name} exceeds firewalld's 18 characters"
+  done
+}
+
 test_dry_runs() {
   local out script
   for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
@@ -487,5 +523,6 @@ test_games_repo_apply
 test_games_folder_setup
 test_games_steam
 test_games_firewall_steam
+test_firewalld_policy_names
 test_dry_runs
 printf 'games profile: PASS (awk: %s)\n' "$(awk -W version 2>/dev/null | head -n 1 || awk --version | head -n 1)"

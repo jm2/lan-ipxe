@@ -429,7 +429,7 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   has its own firewalld service (`files/etc/firewalld/services/game-*.xml`, hosting
   and LAN-discovery ports): full adds Cro-Mag Rally's, the one networked game it
   installs, to `workstation-lan`, and the standalone games profile opens all of them
-  through a separate `workstation-lan-games` policy (ingress `workstation-lan`,
+  through a separate `workstation-games` policy (ingress `workstation-lan`,
   egress `HOST`), so it never rewrites the zone core/full own. The games profile
   skips that step until core/full has set up firewalld. Games whose clients search
   the LAN from a random port (UT99/UT2004/UT3, the idTech 4 games, Quake II, RVGL,
