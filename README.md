@@ -22,11 +22,19 @@ Windows 11 via iSCSI `sanboot`.
 
 ### PXE menu generator — `update-pxe-images.sh`
 
-Scrapes the Purdue PLUG mirror for the current Debian, Fedora, Rocky, and Ubuntu LTS
+Scrapes the Purdue RCAC (PLUG) mirror for the current Debian, Fedora, Rocky, and Ubuntu LTS
 live ISOs (x86_64 and ARM64), resolves matching netboot.xyz kernel/initrd release
 assets via the GitHub API, and generates `/srv/tftp/default.ipxe` with per-distro
 menu entries plus Clonezilla, netboot.xyz, and an iPXE shell. Finishes with a
 HEAD-check pass over the embedded URLs.
+
+It also adds the official Arch Linux live ISO (x86_64) from the same mirror. It picks
+the newest monthly release directory (`archlinux/iso/YYYY.MM.DD/`) that has all of
+the netboot files and pins the menu entry to that release. The kernel, initramfs and
+`airootfs.sfs` then always come from one release, even if `iso/latest` moves while a
+client boots. Nothing is downloaded to the server. `checksum=y` makes archiso verify
+the root image against the release's `airootfs.sha512`. Each run moves the entry to
+the newest release.
 
 Feature toggles (edit the variables at the top of the script):
 

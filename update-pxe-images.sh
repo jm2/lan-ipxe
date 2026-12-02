@@ -141,7 +141,7 @@ get_debian_version() {
 # --- Fedora ---
 get_fedora_version() {
     local arch=$1 # x86_64, aarch64
-    # Scrape RIT mirror
+    # Scrape the RCAC mirror's releases/ listing, newest first
     
     local versions
     versions=$(curl -sL --max-time 20 --connect-timeout 5 "${FEDORA_MIRROR_BASE}/" | grep -oP 'href="\K\d+(?=/")' | sort -rV)
@@ -233,6 +233,28 @@ get_rocky_iso() {
     esac
 
     curl -sL --max-time 20 --connect-timeout 5 "${PURDUE_MIRROR}/rocky/${ver}/${live_dir}/${arch}/" | grep -oP "$iso_pattern" | head -n 1
+}
+
+# --- Arch Linux (official live ISO, x86_64) ---
+# The mirror keeps each monthly release in iso/YYYY.MM.DD/ (iso/latest links to
+# the newest). The menu pins the exact release found here, so the kernel,
+# initramfs and airootfs always come from one release even if latest moves
+# while a client boots.
+ARCH_MIRROR_BASE="${PURDUE_MIRROR}/archlinux/iso"
+get_arch_release() {
+    local rel base
+    for rel in $(curl -sL --max-time 20 --connect-timeout 5 "${ARCH_MIRROR_BASE}/" \
+            | grep -oP 'href="\K\d{4}\.\d{2}\.\d{2}(?=/")' | sort -rV); do
+        base="${ARCH_MIRROR_BASE}/${rel}/arch"
+        if check_url_exists "${base}/boot/x86_64/vmlinuz-linux" \
+           && check_url_exists "${base}/boot/x86_64/initramfs-linux.img" \
+           && check_url_exists "${base}/x86_64/airootfs.sfs" \
+           && check_url_exists "${base}/x86_64/airootfs.sha512"; then
+            echo "$rel"
+            return 0
+        fi
+    done
+    echo ""
 }
 
 # --- Ubuntu LTS (x86_64 only — desktop ISO ships GNOME) ---
@@ -341,6 +363,7 @@ SKIP_DEBIAN_X86="false"
 SKIP_FEDORA_X86="false"
 SKIP_ROCKY_X86="false"
 SKIP_UBUNTU_X86="false"
+SKIP_ARCH_X86="false"
 
 DEBIAN_VER_X86=$(get_debian_version "amd64")
 if [ -n "$DEBIAN_VER_X86" ]; then
@@ -389,6 +412,13 @@ else
     SKIP_ROCKY_X86="true"
 fi
 echo "  Rocky (x86_64):   ${ROCKY_VER_X86:-?} (dir: ${ROCKY_LIVE_DIR_X86:-?}, G: ${ROCKY_ISO_GNOME_X86:-none})"
+
+ARCH_RELEASE=$(get_arch_release)
+if [ -z "$ARCH_RELEASE" ]; then
+    echo "  [WARNING] No complete Arch Linux release found on the mirror; skipping Arch Linux."
+    SKIP_ARCH_X86="true"
+fi
+echo "  Arch Linux:       ${ARCH_RELEASE:-?} (${ARCH_MIRROR_BASE}/${ARCH_RELEASE:-?}/)"
 
 UBUNTU_VER_X86=$(get_ubuntu_lts_version)
 if [ -n "$UBUNTU_VER_X86" ]; then
@@ -550,6 +580,13 @@ EOF
     [ -n "$ROCKY_ISO_GNOME_X86" ] && echo "item rocky-gnome          Rocky ${ROCKY_VER_X86} (GNOME)" >> "$IPXE_FILE"
     [ -n "$ROCKY_ISO_KDE_X86" ]   && echo "item rocky-kde            Rocky ${ROCKY_VER_X86} (KDE)"   >> "$IPXE_FILE"
     [ -n "$ROCKY_ISO_XFCE_X86" ]  && echo "item rocky-xfce           Rocky ${ROCKY_VER_X86} (XFCE)"  >> "$IPXE_FILE"
+fi
+
+if [ "$SKIP_ARCH_X86" = "false" ]; then
+    cat >> "$IPXE_FILE" <<EOF
+item --gap --             ------------------------- Arch Linux -------------------------
+item arch-official        Arch Linux ${ARCH_RELEASE} (official live ISO)
+EOF
 fi
 
 if [ "$ENABLE_CUSTOM_ARCHISO" = "true" ]; then
@@ -725,6 +762,22 @@ set live_url ${PURDUE_MIRROR}/rocky/${ROCKY_VER_X86}/${ROCKY_LIVE_DIR_X86}/x86_6
 kernel \${mirror}/images/pxeboot/vmlinuz
 initrd \${mirror}/images/pxeboot/initrd.img
 imgargs vmlinuz initrd=initrd.img root=live:\${live_url} rd.live.image rd.live.overlay.overlayfs=1 ip=dhcp
+boot || shell
+EOF
+fi
+
+# ==================== ARCH LINUX (OFFICIAL, x86_64) ====================
+# Streams the official live ISO's netboot files from the mirror (nothing is
+# downloaded to this server). checksum=y makes archiso verify airootfs.sfs
+# against the release's airootfs.sha512 before using it.
+if [ "$SKIP_ARCH_X86" = "false" ]; then
+    cat >> "$IPXE_FILE" <<EOF
+
+:arch-official
+set arch_rel ${ARCH_MIRROR_BASE}/${ARCH_RELEASE}
+kernel \${arch_rel}/arch/boot/x86_64/vmlinuz-linux
+initrd \${arch_rel}/arch/boot/x86_64/initramfs-linux.img
+imgargs vmlinuz-linux initrd=initramfs-linux.img archisobasedir=arch archiso_http_srv=\${arch_rel}/ checksum=y ip=dhcp BOOTIF=01-\${mac:hexhyp}
 boot || shell
 EOF
 fi
