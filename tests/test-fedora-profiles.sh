@@ -589,9 +589,17 @@ EOF
   : >"${calls}"
   systemctl() { return 0; }
   sudo() { printf '%s\n' "$*" >>"${calls}"; }
+  # configure_wazuh_agent rewrote ossec.conf (the put_file stub always
+  # reports a change) and the agent was running, so it is restarted.
+  wazuh_service_action >/dev/null
+  [[ $(<"${calls}") == $'systemctl enable --now wazuh-agent\nsystemctl restart wazuh-agent' ]] \
+    || fail "a changed config did not restart the running wazuh-agent (got: $(<"${calls}"))"
+  : >"${calls}"
+# shellcheck disable=SC2034  # read by the sourced wazuh_service_action
+  WAZUH_CONF_CHANGED=0
   wazuh_service_action >/dev/null
   [[ $(<"${calls}") == 'systemctl enable --now wazuh-agent' ]] \
-    || fail 'a configured manager did not enable+start wazuh-agent'
+    || fail 'a configured manager did not enable+start wazuh-agent, or restarted it without a config change'
   : >"${calls}"
 # shellcheck disable=SC2034  # read by the sourced helpers
   WAZUH_MANAGER=

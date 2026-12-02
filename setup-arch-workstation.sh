@@ -2835,6 +2835,7 @@ configure_wazuh_agent() {
     || die "unexpected Wazuh agent configuration (${count} <address> elements in ${conf}); configure it manually"
   render_wazuh_config "${conf}" "${WAZUH_MANAGER}" >"${rendered}"
   put_file -s "${rendered}" "${conf}"
+  WAZUH_CONF_CHANGED=${PUT_FILE_CHANGED}
   grep -Fq "<address>${WAZUH_MANAGER}</address>" -- "${conf}" \
     || die "the manager address did not land in ${conf}"
   # The awk append silently no-ops when </ossec_config> is missing, so verify
@@ -2880,14 +2881,25 @@ audit_rules_effective() {
   ! grep -Eq '(task,never|never,task)' <<<"${rules}"
 }
 
+# Set by configure_wazuh_agent when it rewrote ossec.conf.
+WAZUH_CONF_CHANGED=0
+
 # wazuh_service_action: enable+start the agent for a configured manager, or
 # disable+stop it when none is (a running agent would only log connection
 # failures, and an enrolled-but-orphaned agent is worse than a disabled one).
 # Split out so the manager gating is testable with a mocked systemctl.
 wazuh_service_action() {
   if [[ -n ${WAZUH_MANAGER} ]]; then
+    local was_active=0
+    systemctl is-active --quiet wazuh-agent 2>/dev/null && was_active=1
     sudo systemctl enable --now wazuh-agent \
       || die "could not enable wazuh-agent for manager ${WAZUH_MANAGER}"
+    # enable --now leaves a running agent on its old ossec.conf.
+    if (( was_active && ${WAZUH_CONF_CHANGED:-0} )); then
+      sudo systemctl restart wazuh-agent \
+        || die "could not restart wazuh-agent to load its new configuration"
+      note "wazuh-agent: restarted to load its new configuration"
+    fi
     systemctl is-active --quiet wazuh-agent \
       || die "wazuh-agent did not become active for manager ${WAZUH_MANAGER}"
     note "wazuh-agent: configured for ${WAZUH_MANAGER} and started"
