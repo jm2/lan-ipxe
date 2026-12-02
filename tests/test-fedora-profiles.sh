@@ -231,6 +231,8 @@ test_managed_files_are_applied() (
 # shellcheck disable=SC2034  # consumed by the sourced select_profile
       [[ ${arch} == x86_64 ]] && IS_X86_64=1 || IS_X86_64=0
       select_profile
+      [[ " ${SELECTED_PKGS[*]} " == *' rasdaemon '* && " ${SELECTED_SERVICES[*]} " == *' rasdaemon.service '* ]] \
+        || fail "${profile}/${arch} does not install and enable rasdaemon"
       for entry in "${MANAGED_FILES[@]}"; do
         grep -Fxq -- "${entry}" <<<"${seen}" && continue
         seen+="${entry}"$'\n'

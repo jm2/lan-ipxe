@@ -81,6 +81,8 @@ test_profile_selection() (
   done
   array_contains flatpak "${PKGS_OFFICIAL[@]}" \
     || fail 'core official set omits flatpak (goose Desktop bundle)'
+  array_contains rasdaemon "${PKGS_OFFICIAL[@]}" && array_contains rasdaemon.service "${SERVICES[@]}" \
+    || fail 'core does not install and enable rasdaemon'
   for package in "${OPENCODE_PKGS[@]}"; do
     ! array_contains "${package}" "${PKGS_OFFICIAL[@]}" "${PKGS_AUR[@]}" \
       || fail "core set still requests ${package}"

@@ -307,6 +307,7 @@ PKGS_OFFICIAL_CORE=(
   python
   qemu-user-static
   qemu-user-static-binfmt
+  rasdaemon
   rpm-tools
   rsync
   ruby
@@ -455,6 +456,7 @@ SERVICES=(
   NetworkManager-dispatcher.service
   NetworkManager-wait-online.service
   NetworkManager.service
+  rasdaemon.service
   sshd.service
 )
 
@@ -3529,6 +3531,15 @@ log "Services"
 for unit in "${SERVICES[@]}"; do
   enable_unit "${unit}"
 done
+# rasdaemon (ECC/MCE/PCIe error logging) is safe to start now, so hardware
+# errors are recorded from this run on rather than only after the next boot.
+if systemctl is-active --quiet rasdaemon.service; then
+  note "rasdaemon.service: running"
+elif sudo systemctl start rasdaemon.service; then
+  note "rasdaemon.service: started"
+else
+  warn "rasdaemon.service did not start; it is enabled and comes up on the next boot"
+fi
 
 log "Cockpit (https://localhost:9090)"
 sudo systemctl enable --now cockpit.socket

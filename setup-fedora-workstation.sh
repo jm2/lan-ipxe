@@ -401,6 +401,7 @@ PKGS=(
   python3-devel
   python3-protobuf
   qdl
+  rasdaemon
   rpm-build
   rpmdevtools
   rsync
@@ -520,6 +521,7 @@ SERVICES=(
   NetworkManager-dispatcher.service
   NetworkManager-wait-online.service
   NetworkManager.service
+  rasdaemon.service
   sshd.service
 )
 SERVICES_FULL=(
@@ -4147,6 +4149,15 @@ log "Services"
 for unit in "${SELECTED_SERVICES[@]}"; do
   enable_unit "${unit}"
 done
+# rasdaemon (ECC/MCE/PCIe error logging) is safe to start now, so hardware
+# errors are recorded from this run on rather than only after the next boot.
+if systemctl is-active --quiet rasdaemon.service; then
+  note "rasdaemon.service: running"
+elif sudo systemctl start rasdaemon.service; then
+  note "rasdaemon.service: started"
+else
+  warn "rasdaemon.service did not start; it is enabled and comes up on the next boot"
+fi
 if [[ $(systemctl get-default) == graphical.target ]]; then
   note "default target: graphical.target"
 else
