@@ -863,16 +863,41 @@ there); on the host, prefer `--export` over `--quarantine`.
 
 ### Mellanox firmware tool — `mlnx-fw-flash-update.sh`
 
-Interactive detector/cross-flasher for ConnectX-3 through ConnectX-7 NICs. Queries
-devices with `mstflint`, downloads stock NVIDIA firmware, flashes (including
-OEM→stock cross-flash with `-allow_psid_change` after explicit confirmation), and
-configures UEFI/legacy boot ROM options via `mstconfig`. Requires root, `mstflint`,
-and `pciutils`. **Firmware flashing is inherently risky — read every prompt.**
+Detector and cross-flasher for ConnectX-3 through ConnectX-7 NICs. It queries cards with
+`mstflint`, flashes stock NVIDIA firmware (including an OEM→stock cross-flash with
+`-allow_psid_change`), and sets up UEFI or legacy boot ROM options with `mstconfig`.
+Requires root, `mstflint` and `pciutils`. **Firmware flashing is inherently risky.**
+
+It asks for everything by default, and every prompt also has a flag (`--help` lists
+them):
+
+- **Image:** `--image` takes a downloaded `.zip` or `.bin`, or a URL to one, so you can
+  download in a browser and skip pasting links. `--checksum` verifies the SHA-256 or MD5
+  from NVIDIA's download page.
+- **Repeat runs:** `--device`, `--uefi`/`--no-uefi`, `--reset`/`--no-reset` and `--yes`
+  make a repeat run one command. `--all-matching` also flashes every other card with the
+  same PSID and family.
+- **Backup:** before each burn it reads the card's current firmware back with
+  `mstflint ri`, along with its query and `mstconfig` output, into a dated folder under
+  `/var/lib/lan-ipxe/mlnx-fw-backups`. A failed read-back blocks the burn unless
+  `--no-backup` is given.
+- **OEM cards:** it lists the NVIDIA models of the same family from the KCORES list,
+  with their part number, PSID, ports and speed. On a cross-flash it shows which model
+  the image is for, and refuses an image KCORES places in another family.
+- **Online update (`--online`):** standard (`MT_`) cards can be updated by NVIDIA's
+  `mlxfwmanager` (MFT) instead, which fetches the latest image itself.
+- **Always refused:** an unqueryable card, an image of another family, and a checksum
+  mismatch. A downgrade needs `--allow-downgrade` (or typing DOWNGRADE). With `--yes`, a
+  cross-flash also needs `--allow-crossflash`.
+- **After a UEFI change:** it reports the boot settings the card will use from the next
+  boot.
 
 ## Typical run order
 
 1. One-time: point DHCP at the TFTP server (`ipxe.efi` for UEFI, `undionly.kpxe` for
-   BIOS); set `ENABLE_TFTP_BOOTSTRAP=true` for the first run to fetch the binaries.
+   BIOS); set `ENABLE_TFTP_BOOTSTRAP=true` for the first run to fetch the binaries. If
+   the router can hand out only one boot file (a UniFi gateway), use
+   `ENABLE_PROXY_DHCP` instead and turn the router's Network Boot off.
 2. Periodically (cron or manual): `./update-pxe-images.sh` on the server to refresh
    distro versions and regenerate the menu.
 3. Optional: `sudo ./build_archiso.sh` to rebuild the custom Arch image; enable
