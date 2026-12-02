@@ -1201,28 +1201,29 @@ Write-Output 'DESKTOP GAMES FOLDER PASSED'
 
 # --- games / big-games: the Steam client --------------------------------------
 Assert-True (@($GamesWingetPackages) -join ',' -eq 'Valve.Steam') 'the games profiles install the Steam client from WinGet'
-$savedStep = Get-Item -Path function:Write-Step -ErrorAction SilentlyContinue
-Set-Item -Path function:global:Write-Step -Value { param($m) $null = $m }
-$script:SteamCall = $null
-Set-Item -Path function:global:Get-WingetInventory -Value { @('Some.Other') }
-Set-Item -Path function:global:Invoke-WingetPackageSet -Value {
-    param($InstalledIds, $DesiredIds, [switch]$NoUpgrade)
-    $script:SteamCall = [pscustomobject]@{ Desired = @($DesiredIds); Installed = @($InstalledIds); NoUpgrade = [bool]$NoUpgrade }
-    [pscustomobject]@{ Installed = @('Valve.Steam'); Failed = @(); Deferred = @() }
-}
-try {
-    Set-Item -Path function:global:Get-Command -Value { param($Name) [pscustomobject]@{ Name = $Name } }
-    $r = Invoke-GameSteamStep -NoUpgrade
-    Assert-True ($r.Installed -contains 'Valve.Steam' -and $script:SteamCall.Desired -join ',' -eq 'Valve.Steam' -and $script:SteamCall.NoUpgrade) 'the Steam step installs Valve.Steam through the WinGet package set, honouring -NoUpgrade'
-    Set-Item -Path function:global:Get-Command -Value { param($Name) $null = $Name; $null }
+# The mocks live in the calling scriptblock: PowerShell's dynamic scoping makes
+# Invoke-GameSteamStep see them before the script-scope originals, however this
+# file is run (function:global: mocks lose to those under ./script.ps1).
+$steamRuns = & {
+    function Write-Step { param($Message) $null = $Message }
+    function Get-WingetInventory { @('Some.Other') }
+    function Invoke-WingetPackageSet {
+        param($InstalledIds, $DesiredIds, $LegacyIds, $HostIds, [switch]$NoUpgrade)
+        $null = $LegacyIds, $HostIds
+        $script:SteamCall = [pscustomobject]@{ Desired = @($DesiredIds); Installed = @($InstalledIds); NoUpgrade = [bool]$NoUpgrade }
+        [pscustomobject]@{ Installed = @('Valve.Steam'); Failed = @(); Deferred = @() }
+    }
+    Set-Item -Path function:local:Get-Command -Value { param($Name, $ErrorAction) $null = $ErrorAction; [pscustomobject]@{ Name = $Name } }
     $script:SteamCall = $null
-    $r = Invoke-GameSteamStep 3>$null
-    Assert-True ($null -eq $r -and $null -eq $script:SteamCall) 'without winget the Steam client is skipped, not failed'
+    $withWinget = Invoke-GameSteamStep -NoUpgrade
+    $call = $script:SteamCall
+    Set-Item -Path function:local:Get-Command -Value { param($Name, $ErrorAction) $null = $Name, $ErrorAction; $null }
+    $script:SteamCall = $null
+    $withoutWinget = Invoke-GameSteamStep 3>$null
+    [pscustomobject]@{ With = $withWinget; Call = $call; Without = $withoutWinget; CallWithout = $script:SteamCall }
 }
-finally {
-    foreach ($f in 'Get-Command', 'Get-WingetInventory', 'Invoke-WingetPackageSet', 'Write-Step') { Remove-Item -Path "function:global:$f" -ErrorAction SilentlyContinue }
-    if ($savedStep) { Set-Item -Path function:global:Write-Step -Value $savedStep.ScriptBlock }
-}
+Assert-True ($steamRuns.With.Installed -contains 'Valve.Steam' -and (@($steamRuns.Call.Desired) -join ',') -eq 'Valve.Steam' -and $steamRuns.Call.NoUpgrade) 'the Steam step installs Valve.Steam through the WinGet package set, honouring -NoUpgrade'
+Assert-True ($null -eq $steamRuns.Without -and $null -eq $steamRuns.CallWithout) 'without winget the Steam client is skipped, not failed'
 Assert-True ($scriptText -match '(?s)\$setup = Invoke-GameRepoSetup -NoUpgrade:\$NoUpgrade\s+\$result\.Steam = Invoke-GameSteamStep -NoUpgrade:\$NoUpgrade') 'the games profiles run the Steam step after the repo setup'
 Assert-True ($scriptText -match '(?s)Invoke-GameProfileCheck\s+Invoke-GameSteamCheck') 'games -Check reports the Steam client'
 Write-Output 'STEAM CLIENT PASSED'
