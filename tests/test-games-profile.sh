@@ -406,6 +406,37 @@ test_games_steam() {
   )
 }
 
+# apply_games_firewall: the games policy also opens Steam streaming and
+# installs its service file next to the game services.
+test_games_firewall_steam() {
+  local script
+  for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
+    (
+      set --
+      rpm() { [[ $1 == -E ]] && printf '45\n'; }
+      # shellcheck disable=SC1090
+      source <(sed '/^#--- Preflight/,$d' "${REPO_ROOT}/${script}")
+      local log=${TEST_ROOT}/fw.log
+      : >"${log}"
+      # shellcheck disable=SC2034 # read by the sourced helpers
+      FILES=${REPO_ROOT}/files IS_X86_64=1 WORK_DIR=${TEST_ROOT}
+      log() { :; }
+      note() { :; }
+      games_firewall_ready() { return 0; }
+      # shellcheck disable=SC2034 # read by the sourced apply_games_firewall
+      put_file() { printf 'put %s\n' "${*: -1}" >>"${log}"; PUT_FILE_CHANGED=1; }
+      sudo() { printf 'sudo %s\n' "$*" >>"${log}"; }
+      firewall-cmd() { games_policy_services | paste -sd ' '; }
+      apply_games_firewall
+      grep -qx 'put /etc/firewalld/services/steam-streaming.xml' "${log}" \
+        || fail "${script}: the games profile installs steam-streaming.xml"
+      grep -Fq '<service name="steam-streaming"/>' "${TEST_ROOT}/${GAMES_FIREWALL_POLICY}.xml" \
+        || fail "${script}: the games policy opens steam-streaming"
+      grep -qx 'sudo firewall-cmd --reload' "${log}" || fail "${script}: firewalld reloads after the change"
+    )
+  done
+}
+
 test_dry_runs() {
   local out script
   for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
@@ -455,5 +486,6 @@ test_batches
 test_games_repo_apply
 test_games_folder_setup
 test_games_steam
+test_games_firewall_steam
 test_dry_runs
 printf 'games profile: PASS (awk: %s)\n' "$(awk -W version 2>/dev/null | head -n 1 || awk --version | head -n 1)"

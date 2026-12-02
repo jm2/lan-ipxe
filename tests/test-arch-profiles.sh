@@ -471,6 +471,14 @@ test_security_renders() (
     grep -Fq "<service name=\"${service}\"/>" <<<"${policy}" \
       || fail "games policy omits ${service}"
   done
+  # The games profiles' policy adds Steam streaming for the Steam client they
+  # install.
+  local -a games_services
+  mapfile -t games_services < <(games_policy_services)
+  [[ ${games_services[*]} == "$(printf '%s\n' "${services[@]}" steam-streaming | LC_ALL=C sort | paste -sd ' ')" ]] \
+    || fail 'games policy services are the game services plus steam-streaming, sorted'
+  grep -Fq '<service name="steam-streaming"/>' <<<"$(render_games_policy "${games_services[@]}")" \
+    || fail 'rendered games policy omits steam-streaming'
 )
 
 test_clamav_db_bootstrap() (

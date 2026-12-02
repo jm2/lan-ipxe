@@ -439,6 +439,20 @@ test_security_renders() (
     || fail 'games policy is not bound to the workstation-lan sources'
   grep -Fq '<egress-zone name="HOST"/>' <<<"${policy}" \
     || fail 'games policy does not target this host'
+  # The games profiles' policy adds Steam streaming for the Steam client they
+  # install, on x86_64 only (like the client and full's zone).
+  local -a games_services
+  IS_X86_64=1
+  mapfile -t games_services < <(games_policy_services)
+  [[ " ${games_services[*]} " == *' steam-streaming '* ]] || fail 'x86_64 games policy omits steam-streaming'
+  [[ ${games_services[*]} == "$(printf '%s\n' "${services[@]}" steam-streaming | LC_ALL=C sort | paste -sd ' ')" ]] \
+    || fail 'games policy services are the game services plus steam-streaming, sorted'
+  grep -Fq '<service name="steam-streaming"/>' <<<"$(render_games_policy "${games_services[@]}")" \
+    || fail 'rendered games policy omits steam-streaming'
+  IS_X86_64=0
+  mapfile -t games_services < <(games_policy_services)
+  [[ " ${games_services[*]} " != *' steam-streaming '* ]] || fail 'aarch64 games policy opens steam-streaming'
+  IS_X86_64=1
   for service in "${services[@]}"; do
     file=${REPO_ROOT}/files/etc/firewalld/services/${service}.xml
     grep -Fq "<service name=\"${service}\"/>" <<<"${policy}" \

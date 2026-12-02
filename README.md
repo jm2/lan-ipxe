@@ -200,7 +200,9 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   Steam client if it's missing, the same way full does: `steam` and the lib32 graphics drivers
   from `[multilib]` on Arch, `steam` from RPM Fusion's nonfree Steam repository on Fedora x86_64,
   and `Valve.Steam` from WinGet on Windows. The repository's Steam games don't need the client
-  (they use the Goldberg emulator), but it's there for Steam's own library. Where a
+  (they use the Goldberg emulator), but it's there for Steam's own library. The games policy
+  also opens Steam's in-home streaming, Remote Play and LAN game-transfer ports
+  (`steam-streaming`, x86_64 only on Fedora) to the LAN, as full's zone does. Where a
   game comes from several sources, an installed copy is kept and otherwise GOG wins,
   then Steam, then archive.org and the rest (`lib/select-games.awk`; the Windows
   script mirrors it). The largest games are left out until at least 20% of the

@@ -1251,9 +1251,9 @@ print_games_plan() {
   printf '      one alternative per game (installed first, then GOG, Steam, other sources), dropping the largest\n'
   printf '      until at least %s%% of the %s filesystem stays free; installed in transactions of up to\n' "${GAMES_RESERVE_PERCENT}" "${GAMES_TARGET}"
   printf '      %s GiB (a larger game alone) through a download cache on that filesystem, emptied after each\n' "$(( GAMES_BATCH_BYTES / 1024 / 1024 / 1024 ))"
-  printf 'PLAN: firewalld policy %s opening the game services to the workstation-lan sources\n' "${GAMES_FIREWALL_POLICY}"
+  printf 'PLAN: firewalld policy %s opening the game services and Steam streaming to the workstation-lan sources\n' "${GAMES_FIREWALL_POLICY}"
   printf '      (skipped until core/full has set up that zone):\n'
-  printf '  %s\n' "$(game_firewall_services | paste -sd ' ')"
+  printf '  %s\n' "$(games_policy_services | paste -sd ' ')"
 }
 
 # run_games_check: read-only state of the games profile against the existing
@@ -2660,6 +2660,13 @@ render_games_policy() {
   printf '</policy>\n'
 }
 
+# games_policy_services: what the games profiles' policy opens: every game
+# service plus Steam's in-home streaming and LAN transfers for the Steam client
+# they install, sorted like game_firewall_services.
+games_policy_services() {
+  { game_firewall_services; printf 'steam-streaming\n'; } | LC_ALL=C sort
+}
+
 # install_game_firewall_services: put every game service definition in
 # /etc/firewalld/services; sets FIREWALL_CHANGED when one was written.
 install_game_firewall_services() {
@@ -2701,7 +2708,14 @@ check_games_firewall() {
     return 0
   fi
   check_game_firewall_services
-  mapfile -t services < <(game_firewall_services)
+  mapfile -t services < <(games_policy_services)
+  if printf '%s\n' "${services[@]}" | grep -qx steam-streaming; then
+    if cmp -s "${FILES}/etc/firewalld/services/steam-streaming.xml" /etc/firewalld/services/steam-streaming.xml; then
+      report CURRENT "/etc/firewalld/services/steam-streaming.xml"
+    else
+      report DRIFT "/etc/firewalld/services/steam-streaming.xml: missing or differs from files/"
+    fi
+  fi
   if cmp -s <(render_games_policy "${services[@]}") \
       "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml"; then
     report CURRENT "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml (rendered)"
@@ -2722,9 +2736,13 @@ apply_games_firewall() {
     warn "firewalld is not running with a workstation-lan zone; game ports not opened (run the core or full profile first)"
     return 0
   fi
-  mapfile -t services < <(game_firewall_services)
+  mapfile -t services < <(games_policy_services)
   FIREWALL_CHANGED=0
   install_game_firewall_services
+  if printf '%s\n' "${services[@]}" | grep -qx steam-streaming; then
+    put_file -s "${FILES}/etc/firewalld/services/steam-streaming.xml" /etc/firewalld/services/steam-streaming.xml
+    if (( PUT_FILE_CHANGED )); then FIREWALL_CHANGED=1; fi
+  fi
   render_games_policy "${services[@]}" >"${WORK_DIR}/${GAMES_FIREWALL_POLICY}.xml"
   put_file -s "${WORK_DIR}/${GAMES_FIREWALL_POLICY}.xml" \
     "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml"
