@@ -544,14 +544,14 @@ test_wazuh_manager_gating() (
   load_helpers
   local conf=${TEST_ROOT}/wazuh-ossec.conf calls=${TEST_ROOT}/wazuh-calls
   cat >"${conf}" <<'EOF'
-<ossec_conf>
+<ossec_config>
   <client>
     <server>
       <address>0.0.0.0</address>
       <port>1514</port>
     </server>
   </client>
-</ossec_conf>
+</ossec_config>
 EOF
 # shellcheck disable=SC2034  # read by the sourced helpers
   WAZUH_MANAGER=wazuh.lan
@@ -569,10 +569,10 @@ EOF
   grep -Fq '<location>/var/log/audit/audit.log</location>' "${conf}" \
     || fail 'audit log collection was not appended'
   grep -Fq '<log_format>journald</log_format>' "${conf}" \
-    || fail 'ClamAV journald collection was not appended'
-  grep -Fq '<location>clamav-media-scan.service</location>' "${conf}" \
-    || fail 'the media-scan unit was not collected'
-  [[ $(tail -n 1 "${conf}") == '</ossec_conf>' ]] \
+    || fail 'journald collection was not appended'
+  grep -Fq '<filter field="_SYSTEMD_UNIT">^(clamav-clamonacc|clamav-media-scan|rasdaemon)\.service$</filter>' "${conf}" \
+    || fail 'the ClamAV and rasdaemon units are not collected'
+  [[ $(tail -n 1 "${conf}") == '</ossec_config>' ]] \
     || fail 'the appended stanzas broke the ossec.conf structure'
   cp -- "${conf}" "${conf}.first"
   configure_wazuh_agent "${conf}" >/dev/null

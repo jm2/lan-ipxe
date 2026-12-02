@@ -809,38 +809,55 @@ check_game_firewall_services() {
 
 # render_wazuh_config <stock-ossec.conf> <manager>: the agent configuration
 # with the manager address applied and local log collection appended: the
-# audit log (Wazuh's audit log format understands the rules above) and the
-# ClamAV journal units (journald collection, Wazuh 4.8+; clamd/clamonacc log
-# via syslog to the journal, so there is no plain file to tail). Pure stdout
-# so --check-style comparisons and tests can render it offline.
+# audit log (Wazuh's audit log format understands the audit rules) and one
+# journald block (Wazuh 4.8+) filtered to the ClamAV units and rasdaemon,
+# whose ECC, machine-check and PCIe error records go to the journal. Pure
+# stdout so --check-style comparisons and tests can render it offline.
 render_wazuh_config() {
   local conf=$1 manager=$2
   sed -e "s|<address>[^<]*</address>|<address>${manager}</address>|" -- "${conf}" \
     | awk '
-        { lines[NR] = $0 }
-        index($0, "/var/log/audit/audit.log") { have_audit = 1 }
-        index($0, "clamav-clamonacc.service") { have_clamav = 1 }
+        # earlier runs wrote one journald block per ClamAV unit with the unit
+        # name as <location>, which Wazuh rejects; those exact blocks are
+        # dropped and replaced by the filtered block below.
+        function keep(line) {
+          lines[++nl] = line
+          if (index(line, "/var/log/audit/audit.log")) have_audit = 1
+          if (line == filter) have_units = 1
+        }
+        BEGIN {
+          filter = "    <filter field=\"_SYSTEMD_UNIT\">^(clamav-clamonacc|clamav-media-scan|rasdaemon)\\.service$</filter>"
+        }
+        $0 == "  <localfile>" { held = $0; hold = 1; next }
+        hold {
+          held = held "\n" $0
+          if ($0 != "  </localfile>") next
+          hold = 0
+          if (held ~ /<log_format>journald<\/log_format>/ && held ~ /<location>clamav-(clamonacc|media-scan)\.service<\/location>/) next
+          n = split(held, parts, "\n")
+          for (k = 1; k <= n; k++) keep(parts[k])
+          next
+        }
+        { keep($0) }
         END {
+          if (hold) { n = split(held, parts, "\n"); for (k = 1; k <= n; k++) keep(parts[k]) }
           stanza_audit = \
             "  <localfile>\n" \
             "    <log_format>audit</log_format>\n" \
             "    <location>/var/log/audit/audit.log</location>\n" \
             "  </localfile>"
-          stanza_clamav = \
+          stanza_units = \
             "  <localfile>\n" \
+            "    <location>journald</location>\n" \
             "    <log_format>journald</log_format>\n" \
-            "    <location>clamav-clamonacc.service</location>\n" \
-            "  </localfile>\n" \
-            "  <localfile>\n" \
-            "    <log_format>journald</log_format>\n" \
-            "    <location>clamav-media-scan.service</location>\n" \
+            filter "\n" \
             "  </localfile>"
-          for (i = NR; i >= 1; i--)
-            if (lines[i] == "</ossec_conf>") break
-          for (j = 1; j <= NR; j++) {
+          for (i = nl; i >= 1; i--)
+            if (lines[i] == "</ossec_config>") break
+          for (j = 1; j <= nl; j++) {
             if (j == i) {
               if (!have_audit) print stanza_audit
-              if (!have_clamav) print stanza_clamav
+              if (!have_units) print stanza_units
             }
             print lines[j]
           }
@@ -865,10 +882,12 @@ configure_wazuh_agent() {
   put_file -s "${rendered}" "${conf}"
   grep -Fq "<address>${WAZUH_MANAGER}</address>" -- "${conf}" \
     || die "the manager address did not land in ${conf}"
-  # The awk append silently no-ops when </ossec_conf> is missing, so verify
+  # The awk append silently no-ops when </ossec_config> is missing, so verify
   # the audit-log stanza landed too instead of trusting the rendering.
   grep -Fq '<location>/var/log/audit/audit.log</location>' -- "${conf}" \
     || die "the audit log collection stanza did not land in ${conf}"
+  grep -Fq '<filter field="_SYSTEMD_UNIT">^(clamav-clamonacc|clamav-media-scan|rasdaemon)' -- "${conf}" \
+    || die "the journald collection stanza did not land in ${conf}"
 }
 
 # /etc/audit is root-only, so every audit helper reads through sudo; the

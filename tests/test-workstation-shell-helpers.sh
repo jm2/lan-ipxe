@@ -5,6 +5,8 @@ REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/var/tmp}/workstation-helpers.XXXXXX")
 trap 'rm -rf -- "${TEST_ROOT}"' EXIT
 
+fail() { printf 'ASSERT: %s\n' "$*" >&2; exit 1; }
+
 load_helpers() {
   local script=$1
   set --
@@ -338,6 +340,45 @@ test_rtl8159_firmware() (
   (( RTL8159_FW_CHANGED == 0 ))
 )
 
+test_wazuh_journald() (
+  load_helpers "$1"
+  local root=${TEST_ROOT}/wazuh-${1%.sh} out
+  install -d "${root}"
+  cat >"${root}/stock.conf" <<'CONF'
+<ossec_config>
+  <client>
+    <server>
+      <address>0.0.0.0</address>
+    </server>
+  </client>
+  <localfile>
+    <log_format>syslog</log_format>
+    <location>/var/log/messages</location>
+  </localfile>
+</ossec_config>
+CONF
+  out=$(render_wazuh_config "${root}/stock.conf" wazuh.lan)
+  # One journald block, as Wazuh documents it: location journald, units by filter.
+  grep -Fxq '    <location>journald</location>' <<<"${out}" || fail 'journald location missing'
+  grep -Fxq '    <filter field="_SYSTEMD_UNIT">^(clamav-clamonacc|clamav-media-scan|rasdaemon)\.service$</filter>' <<<"${out}" \
+    || fail "unit filter missing (got: ${out})"
+  [[ $(grep -c '<log_format>journald</log_format>' <<<"${out}") == 1 ]] || fail 'more than one journald block'
+  grep -Fxq '    <location>/var/log/messages</location>' <<<"${out}" || fail 'an unrelated block was dropped'
+  [[ $(tail -n 1 <<<"${out}") == '</ossec_config>' ]] || fail 'stanzas not inserted before </ossec_config>'
+  # A config from earlier runs: the unit-as-location blocks are replaced.
+  render_wazuh_config "${root}/stock.conf" wazuh.lan >"${root}/current.conf"
+  awk '$0 == "    <location>journald</location>" { print "    <location>clamav-clamonacc.service</location>"; next }
+       /<filter field=/ { next } { print }' "${root}/current.conf" >"${root}/old.conf"
+  sed -i 's|</ossec_config>|  <localfile>\n    <log_format>journald</log_format>\n    <location>clamav-media-scan.service</location>\n  </localfile>\n</ossec_config>|' "${root}/old.conf"
+  grep -Fq 'clamav-media-scan.service</location>' "${root}/old.conf" || fail 'test setup: old media-scan block missing'
+  out=$(render_wazuh_config "${root}/old.conf" wazuh.lan)
+  ! grep -q '<location>clamav-' <<<"${out}" || fail "old unit-as-location blocks survive (got: ${out})"
+  [[ ${out} == "$(<"${root}/current.conf")" ]] || fail 'migrating an old config does not give the current rendering'
+  # Idempotent.
+  [[ $(render_wazuh_config "${root}/current.conf" wazuh.lan) == "$(<"${root}/current.conf")" ]] \
+    || fail 'render_wazuh_config is not idempotent'
+)
+
 test_strv_merge() (
   load_helpers "$1"
   [[ $(strv_merge "['a', 'old@x', 'b']" "old@x,gone@y" "['c']" a c d) == "['a', 'b', 'd']" ]]
@@ -365,6 +406,8 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   printf 'PASS %s GNOME app-grid Games folder\n' "${script}"
   test_rtl8159_firmware "${script}"
   printf 'PASS %s RTL8159 firmware install and distro hand-off\n' "${script}"
+  test_wazuh_journald "${script}"
+  printf 'PASS %s Wazuh journald collection (ClamAV, rasdaemon) and migration\n' "${script}"
 done
 test_freon_refresh
 printf 'PASS Freon boot-time refresh converges on hardware changes\n'

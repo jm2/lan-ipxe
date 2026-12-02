@@ -438,8 +438,9 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   noise; the database is initialized once and a daily timer checks it without
   auto-rebaselining. The Wazuh agent is installed from Wazuh's signed repository
   (GPG key pinned by fingerprint, repo disabled by default so the agent never
-  outpaces a future manager) and collects the audit log plus the ClamAV journal
-  units — it stays disabled until `--wazuh-manager` is supplied.
+  outpaces a future manager). It collects the audit log, plus one journald block filtered
+  to the ClamAV units and `rasdaemon.service`, so ECC, machine-check and PCIe error records
+  reach the manager too. It stays disabled until `--wazuh-manager` is supplied.
 - `setup-win11-workstation.ps1` — run from an elevated PowerShell (5.1 is enough):
   `powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1`
   (`-Check`/`-DryRun` also run unelevated). Sets up
