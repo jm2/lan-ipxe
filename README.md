@@ -44,6 +44,29 @@ Feature toggles (edit the variables at the top of the script):
   an NBD-root boot entry.
 - `ENABLE_CUSTOM_ARCHISO` — add menu entries for the custom archiso image (below).
 - `ENABLE_WIN11_PXE` — add the Windows 11 iSCSI `sanboot` entry.
+- `ENABLE_PROXY_DHCP` — answer PXE from this server with a proxy DHCP. This is for a
+  router whose DHCP gives every client a single boot file, such as a UniFi gateway's
+  "Network Boot". With such a router, iPXE gets `ipxe.efi` again and loads itself in a
+  loop, and ARM64 and BIOS clients can't be served at all. A dedicated dnsmasq
+  (`lan-ipxe-proxydhcp.service`, config in `/etc/lan-ipxe/proxydhcp.conf`) answers only
+  the PXE part. It gives each client type the right iPXE binary, then `default.ipxe`
+  once iPXE asks. The router keeps handing out addresses: turn its Network Boot off.
+  It serves no DNS, leases or TFTP. Each run validates the config with
+  `dnsmasq --test` and restarts the service when it changes. With firewalld running,
+  it opens the needed ports through two policies of its own: `lan-ipxe-pxe` (proxy
+  DHCP 4011, TFTP and the HTTP port, from the LAN zone) and `lan-ipxe-pxe-dhcp` (DHCP
+  discovery, which arrives from `0.0.0.0` on the interface's zone). The workstation
+  scripts rewrite their zones whole but leave these policies alone. Turning the
+  setting off removes the service, its files and the policies.
+- `ENABLE_IPXE_BUILD` — build iPXE (pinned to v2.0.0) with a script embedded that chains
+  `default.ipxe` from this server. It replaces `ipxe.efi` and `undionly.kpxe`
+  (`ipxe-arm64.efi` only when built on ARM64), so the binary ignores the DHCP filename.
+  It needs git, make, gcc, perl and the liblzma headers. It rebuilds only when the pinned
+  commit or the script changes.
+
+Every run also publishes `autoexec.ipxe` next to the menu, with the same chain script.
+iPXE looks for it before trusting DHCP, so an iPXE that can read it goes straight to
+the menu.
 
 If `/srv/http/pxe` or `/srv/tftp` is not writable (e.g. run without root), the script
 falls back to `./pxe_test/` — useful as a dry run.

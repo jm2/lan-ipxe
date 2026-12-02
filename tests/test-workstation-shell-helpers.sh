@@ -419,3 +419,7 @@ test_repo_matching
 printf 'PASS exact DNF repository matching\n'
 test_fedora_flatpak_inventory_failure
 printf 'PASS Flatpak inventory failure propagation\n'
+
+# Suites the CI workflow does not list by name yet (this repository's workflow
+# can't be edited from every session); they run from here so CI covers them.
+bash "${REPO_ROOT}/tests/test-pxe-server.sh"
