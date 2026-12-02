@@ -20,7 +20,7 @@ $tokens.Count | Out-Null
 
 foreach ($assignmentName in @('WingetPackages', 'WingetFullPackages', 'WingetFullStorePackages', 'WingetStorePackageNames', 'WingetLegacyPackages', 'WingetPresenceOnlyPackages',
                               'RustComponents', 'ReleaseApps', 'ReleaseAppInstallerArgs', 'PowerShellRepo', 'PowerShellMetadataUrl', 'PowerShellMsiProperties', 'PowerShellMsiLog', 'MsiOkCodes', 'MsiRebootCodes', 'MsiBusyCode', 'MsiBusyAttempts', 'MsiBusyRetrySeconds', 'WingetOkCodes', 'WingetNoChangeCodes', 'WingetRebootCodes', 'WingetDeferredCodes', 'WingetRemoveOkCodes', 'WingetUserScopeElevatedCode', 'WingetSelfUpdatingCode', 'WingetLaunchAttempts', 'WingetLaunchRetrySeconds', 'WingetInstallTechMismatchCode', 'WingetUninstallWaitSeconds', 'WingetUninstallPollSeconds', 'NativeCliTools', 'WingetPackageArgs', 'GooGetReleaseRepo', 'GooGetReleaseTag', 'GooGetReleaseVersion', 'GooGetReleaseZips', 'GooGetRepoName', 'GooGetRepoUrl', 'GooGetRetiredRepos', 'GooGetAclTrustedSids', 'GooGetPackages', 'GooGetFullPackages', 'GooGetProbeTimeoutSeconds',
-                              'GamesExcludePattern', 'GamesSplitBytes', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
+                              'GamesExcludePattern', 'GamesSplitBytes', 'GamesWingetPackages', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
                               'DesktopGamesFolderName', 'DesktopGamesMarkerName', 'DesktopGamesMenuPattern', 'DesktopGamesExcludePatterns', 'DesktopGamesWingetShortcuts')) {
     $assignmentAst = $ast.Find({
         param($node)
@@ -36,7 +36,7 @@ foreach ($functionName in @('Write-Note', 'Invoke-Winget', 'Invoke-WingetUninsta
                             'Get-NativeProcessorArchitecture', 'Get-WindowsArchitectureName', 'Get-VerifiedReleaseAsset', 'Get-ReleaseAppRelease', 'Invoke-ReleaseAppStep', 'Get-VentoyRoot', 'Get-VentoyInstall', 'Restore-InterruptedTreeSwap', 'Switch-StagedTree', 'Get-VentoyShortcutTarget', 'Select-VentoyAsset', 'Get-VentoyRelease', 'Find-VentoyAppDirectory', 'Get-VentoyNativeExeName', 'Install-Ventoy', 'Invoke-VentoyStep', 'Get-PowerShellLtsVersion', 'Get-PowerShellLtsRelease', 'Invoke-Msiexec',
                             'Invoke-PowerShellMsiSwitch', 'Get-GooGetRelease', 'Test-GooGetReleaseCurrent', 'Get-GooGetConfText', 'Get-GooGetRepoFileText', 'Get-GooGetRetiredRepoFile', 'Read-TextOrEmpty', 'Test-GooGetWriteRight',
                             'Get-GooGetInstalledName', 'Get-GooGetInstalledPackage', 'Invoke-GooGetPackageSet',
-                            'Get-GameSourceRank', 'Get-GameKey', 'Select-GamePackage', 'Get-GooGetArchPreference', 'Compare-GooGetVersion', 'Select-GooGetIndexEntry',
+                            'Get-GameSourceRank', 'Get-GameKey', 'Select-GamePackage', 'Invoke-GameSteamStep', 'Get-GooGetArchPreference', 'Compare-GooGetVersion', 'Select-GooGetIndexEntry',
                             'Test-DesktopGameShortcutName', 'Get-DesktopGameShortcut', 'Read-DesktopGamesMarker', 'Test-SameFileContent', 'Get-DesktopGamesPlan', 'Write-DesktopGamesMarker', 'Invoke-DesktopGamesFolder')) {
     $functionAst = $ast.Find({
         param($node)
@@ -160,7 +160,8 @@ try {
     Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') 'games dry run lists the GooGet repo'
     Assert-True ($text -match 'GOG, Steam, other sources' -and $text -match '20% of the Program Files drive') 'games dry run states source order and reserve'
     Assert-True ($text -match 'Desktop Games folder' -and $text -match '"Games \(\*\)" folders') 'games dry run plans the Desktop Games folder'
-    foreach ($id in @('Rustlang.Rustup', 'Valve.Steam', 'Google.Chrome', 'Hyper-V', 'OpenSSH')) {
+    Assert-True ($text -match 'Steam client from WinGet: Valve\.Steam') 'games dry run installs the Steam client'
+    foreach ($id in @('Rustlang.Rustup', 'Google.Chrome', 'Hyper-V', 'OpenSSH')) {
         Assert-True ($text.IndexOf($id) -lt 0) "games dry run leaves out $id"
     }
     $script:Calls = @()
@@ -1197,5 +1198,33 @@ Assert-True ($scriptText -match '(?s)\$gamesResult = Invoke-GameProfile -NoUpgra
 Assert-True ($scriptText -match '(?s)\$repoSetup = Invoke-GameRepoSetup -NoUpgrade:\$NoUpgrade\s+\$desktopGamesResult = Invoke-DesktopGamesStep') 'the games-repo profile maintains the Games folder'
 Assert-True (([regex]::Matches($scriptText, 'Invoke-DesktopGamesCheck\b').Count) -eq 4) 'full, games and games-repo -Check report the Games folder'
 Write-Output 'DESKTOP GAMES FOLDER PASSED'
+
+# --- games / big-games: the Steam client --------------------------------------
+Assert-True (@($GamesWingetPackages) -join ',' -eq 'Valve.Steam') 'the games profiles install the Steam client from WinGet'
+$savedStep = Get-Item -Path function:Write-Step -ErrorAction SilentlyContinue
+Set-Item -Path function:global:Write-Step -Value { param($m) $null = $m }
+$script:SteamCall = $null
+Set-Item -Path function:global:Get-WingetInventory -Value { @('Some.Other') }
+Set-Item -Path function:global:Invoke-WingetPackageSet -Value {
+    param($InstalledIds, $DesiredIds, [switch]$NoUpgrade)
+    $script:SteamCall = [pscustomobject]@{ Desired = @($DesiredIds); Installed = @($InstalledIds); NoUpgrade = [bool]$NoUpgrade }
+    [pscustomobject]@{ Installed = @('Valve.Steam'); Failed = @(); Deferred = @() }
+}
+try {
+    Set-Item -Path function:global:Get-Command -Value { param($Name) [pscustomobject]@{ Name = $Name } }
+    $r = Invoke-GameSteamStep -NoUpgrade
+    Assert-True ($r.Installed -contains 'Valve.Steam' -and $script:SteamCall.Desired -join ',' -eq 'Valve.Steam' -and $script:SteamCall.NoUpgrade) 'the Steam step installs Valve.Steam through the WinGet package set, honouring -NoUpgrade'
+    Set-Item -Path function:global:Get-Command -Value { param($Name) $null = $Name; $null }
+    $script:SteamCall = $null
+    $r = Invoke-GameSteamStep 3>$null
+    Assert-True ($null -eq $r -and $null -eq $script:SteamCall) 'without winget the Steam client is skipped, not failed'
+}
+finally {
+    foreach ($f in 'Get-Command', 'Get-WingetInventory', 'Invoke-WingetPackageSet', 'Write-Step') { Remove-Item -Path "function:global:$f" -ErrorAction SilentlyContinue }
+    if ($savedStep) { Set-Item -Path function:global:Write-Step -Value $savedStep.ScriptBlock }
+}
+Assert-True ($scriptText -match '(?s)\$setup = Invoke-GameRepoSetup -NoUpgrade:\$NoUpgrade\s+\$result\.Steam = Invoke-GameSteamStep -NoUpgrade:\$NoUpgrade') 'the games profiles run the Steam step after the repo setup'
+Assert-True ($scriptText -match '(?s)Invoke-GameProfileCheck\s+Invoke-GameSteamCheck') 'games -Check reports the Steam client'
+Write-Output 'STEAM CLIENT PASSED'
 
 Write-Output 'ALL WIN11 PROFILE ASSERTIONS PASSED'

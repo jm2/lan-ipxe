@@ -1245,6 +1245,7 @@ print_games_plan() {
   print_games_repo_plan_lines
   printf 'PLAN: stop unless http://192.168.1.11:8080 answers (the games come only from the LAN repository)\n'
   printf 'PLAN: %s\n' "$( (( NO_UPGRADE )) && echo 'no pacman -Syu (--no-upgrade): install against the existing sync databases' || echo 'pacman -Syu')"
+  printf 'PLAN: Steam client from [multilib], if missing: %s\n' "$(games_steam_pkgs | paste -sd ' ')"
   printf 'PLAN: every game game-packages publishes except tools, servers, libraries and runtimes (%s)\n' "${GAMES_EXCLUDE}"
   printf '      %s,\n' "$(games_side_plan)"
   printf '      one alternative per game (installed first, then GOG, Steam, other sources), dropping the largest\n'
@@ -1336,6 +1337,13 @@ run_games_check() {
     for name in "${GAMES_INSTALL[@]}"; do report DRIFT "game ${name}: not installed"; done
     for name in "${GAMES_SKIP[@]}"; do report NOTE "game ${name%% *}: skipped, ${name#* }"; done
     report NOTE "space: $(games_space_summary)"
+  fi
+  local -a steam_pkgs
+  mapfile -t steam_pkgs < <(games_steam_pkgs)
+  if pacman -Q "${steam_pkgs[@]}" &>/dev/null; then
+    report CURRENT "Steam client (steam and the lib32 graphics drivers)"
+  else
+    report DRIFT "Steam client: steam or a lib32 graphics driver is not installed"
   fi
   check_games_firewall
   printf '\nSummary: %d current, %d drift\n' "${CHECK_CURRENT}" "${CHECK_DRIFT}"
@@ -1501,6 +1509,32 @@ run_games_repo_apply() {
   log "Done: game-packages is configured; install from it with: sudo pacman -S <package>"
 }
 
+# install_games_steam: the Steam client for the games and big-games profiles
+# (full installs it with its package set): steam from [multilib] with the
+# 32-bit graphics drivers full adds, so pacman never has to pick a
+# lib32-vulkan-driver provider itself. Installed if missing; Steam updates
+# itself. Returns 1 on failure.
+games_steam_pkgs() {
+  printf '%s\n' steam
+  printf '%s\n' "${PKGS_OFFICIAL_FULL[@]}" | grep '^lib32-'
+}
+install_games_steam() {
+  local -a pkgs missing=()
+  local pkg
+  log "Steam client ([multilib])"
+  mapfile -t pkgs < <(games_steam_pkgs)
+  for pkg in "${pkgs[@]}"; do
+    pacman -Q "${pkg}" &>/dev/null || missing+=("${pkg}")
+  done
+  if (( ${#missing[@]} == 0 )); then
+    note "Steam client: installed"
+    return 0
+  fi
+  sudo pacman -S --needed --noconfirm --cachedir "${GAMES_CACHE}" -- "${missing[@]}" || return 1
+  sudo find "${GAMES_CACHE}" -mindepth 1 -delete
+  note "Steam client: installed now"
+}
+
 run_games_apply() {
   local sync_db name
   log "Profile: ${PROFILE}$( (( NO_UPGRADE )) && printf ' (--no-upgrade)' )"
@@ -1533,6 +1567,9 @@ run_games_apply() {
   sync_db=$(game_packages_sync_db)
   [[ -s ${sync_db} ]] || die "the game-packages sync database is missing after syncing"
 
+  GAMES_STEAM_FAILED=0
+  install_games_steam || { GAMES_STEAM_FAILED=1; warn "the Steam client was not installed"; }
+
   log "Selecting games"
   select_games game_records_arch "${sync_db}"
   note "${#GAMES_KEEP[@]} installed, ${#GAMES_INSTALL[@]} to install, ${#GAMES_SKIP[@]} skipped"
@@ -1552,6 +1589,7 @@ run_games_apply() {
   (( ! ${#GAMES_FAILED[@]} )) || warn "not installed: ${GAMES_FAILED[*]}"
   apply_games_firewall
   (( ! ${#GAMES_FAILED[@]} )) || die "not installed: ${GAMES_FAILED[*]}"
+  (( ! GAMES_STEAM_FAILED )) || die "the Steam client was not installed"
 }
 
 # pacman_conf_has_game_packages_include [file]: true when the pacman config

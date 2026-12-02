@@ -297,7 +297,7 @@ test_games_repo_apply() {
         command() { [[ $1 == -v ]] && return 0; builtin command "$@"; }
         setup_games_folder() { printf 'games-folder\n' >>"${log}"; }
         apply_rcac_mirror() { printf 'mirror\n' >>"${log}"; }
-        for fn in select_games install_games apply_games_firewall games_sudo_keepalive; do
+        for fn in select_games install_games install_games_steam apply_games_firewall games_sudo_keepalive; do
           eval "${fn}() { fail '${script}: games-repo ran ${fn}'; }"
         done
         run_games_repo_apply >/dev/null
@@ -349,6 +349,63 @@ test_games_folder_setup() {
   done
 }
 
+# install_games_steam: games and big-games install the Steam client the way
+# full does, only what is missing, and Fedora only on x86_64.
+test_games_steam() {
+  local log=${TEST_ROOT}/steam.log
+  (
+    set --
+    rpm() { [[ $1 == -E ]] && { printf '45\n'; return 0; }; [[ $1 == -q ]] || return 1; [[ " ${INSTALLED} " == *" ${3} "* ]]; }
+    # shellcheck disable=SC1090
+    source <(sed '/^#--- Preflight/,$d' "${REPO_ROOT}/setup-fedora-workstation.sh")
+    log() { :; }
+    note() { :; }
+    warn() { :; }
+    sudo() { printf 'sudo %s\n' "$*" >>"${log}"; }
+    put_file() { printf 'put %s\n' "${*: -1}" >>"${log}"; }
+    retire_vendor_repo_duplicates() { :; }
+    dnf_repo_enabled() { [[ $1 == rpmfusion-nonfree-steam ]]; }
+    : >"${log}"
+    # shellcheck disable=SC2034 # read by the sourced install_games_steam and the rpm stub
+    IS_X86_64=1 INSTALLED='fedora-workstation-repositories vulkan-loader.i686'
+    install_games_steam || fail 'Fedora Steam install failed'
+    [[ $(tr '\n' '|' <"${log}") == 'put /etc/dnf/repos.override.d/80-rpmfusion-nonfree-steam.repo|sudo dnf -y install -- steam mesa-vulkan-drivers.i686|' ]] \
+      || fail "Fedora installs only the missing Steam packages (got: $(tr '\n' '|' <"${log}"))"
+    : >"${log}"
+    INSTALLED='fedora-workstation-repositories steam mesa-vulkan-drivers.i686 vulkan-loader.i686'
+    install_games_steam || fail 'Fedora Steam check failed'
+    ! grep -q '^sudo dnf' "${log}" || fail 'an installed Steam client is not reinstalled'
+    : >"${log}"
+    # shellcheck disable=SC2034 # read by the sourced install_games_steam
+    IS_X86_64=0 ARCH=aarch64
+    install_games_steam || fail 'aarch64 skips Steam without failing'
+    [[ ! -s ${log} ]] || fail 'aarch64 does not touch Steam'
+    # shellcheck disable=SC2034 # read by the sourced install_games_steam
+    IS_X86_64=1
+    dnf_repo_enabled() { return 1; }
+    ! install_games_steam || fail 'a disabled Steam repository is a failure'
+  )
+  (
+    set --
+    # shellcheck disable=SC1090
+    source <(sed '/^#--- Preflight/,$d' "${REPO_ROOT}/setup-arch-workstation.sh")
+    log() { :; }
+    note() { :; }
+    sudo() { printf 'sudo %s\n' "$*" >>"${log}"; }
+    pacman() { [[ $1 == -Q && $2 != steam && $2 != lib32-vulkan-radeon ]]; }
+    # shellcheck disable=SC2034 # read by the sourced install_games_steam
+    GAMES_CACHE=/cache
+    : >"${log}"
+    local steam_pkgs
+    steam_pkgs=$(games_steam_pkgs)
+    grep -qx steam <<<"${steam_pkgs}" || fail 'Arch Steam list lacks steam'
+    grep -qx lib32-vulkan-intel <<<"${steam_pkgs}" || fail 'Arch Steam list lacks the lib32 drivers full installs'
+    install_games_steam || fail 'Arch Steam install failed'
+    grep -qx 'sudo pacman -S --needed --noconfirm --cachedir /cache -- steam lib32-vulkan-radeon' "${log}" \
+      || fail "Arch installs only the missing Steam packages (got: $(tr '\n' '|' <"${log}"))"
+  )
+}
+
 test_dry_runs() {
   local out script
   for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
@@ -359,6 +416,7 @@ test_dry_runs() {
     grep -q '20% of the /opt filesystem' <<<"${out}" || fail "${script} games dry run states the reserve"
     ! grep -Eqi 'rustup|antigravity|clamav|firewalld zone' <<<"${out}" || fail "${script} games dry run leaves the workstation alone"
     grep -q 'only games under 50 GiB installed' <<<"${out}" || fail "${script} games dry run states the size split"
+    grep -q 'PLAN: Steam client' <<<"${out}" || fail "${script} games dry run installs the Steam client"
     bash "${REPO_ROOT}/${script}" --help | grep -Fq -- '--profile core|full|games|big-games|games-repo' \
       || fail "${script} --help documents games, big-games and games-repo"
 
@@ -379,7 +437,7 @@ test_dry_runs() {
     grep -q 'no games and no firewalld policy' <<<"${out}" || fail "${script} games-repo dry run installs no games"
     grep -q 'GNOME app-grid Games folder' <<<"${out}" || fail "${script} games-repo dry run adds the Games folder"
     grep -q 'RCAC mirror' <<<"${out}" || fail "${script} games-repo dry run sets the RCAC mirror"
-    ! grep -Eqi 'GOG, Steam|/opt filesystem|stop unless|rustup|antigravity|clamav' <<<"${out}" \
+    ! grep -Eqi 'GOG, Steam|Steam client|/opt filesystem|stop unless|rustup|antigravity|clamav' <<<"${out}" \
       || fail "${script} games-repo dry run goes beyond the repository setup"
   done
   out=$(bash "${REPO_ROOT}/setup-arch-workstation.sh" --profile games-repo --dry-run --no-upgrade)
@@ -396,5 +454,6 @@ test_fedora_records
 test_batches
 test_games_repo_apply
 test_games_folder_setup
+test_games_steam
 test_dry_runs
 printf 'games profile: PASS (awk: %s)\n' "$(awk -W version 2>/dev/null | head -n 1 || awk --version | head -n 1)"

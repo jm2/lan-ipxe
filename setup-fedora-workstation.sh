@@ -2760,6 +2760,12 @@ print_games_plan() {
   printf 'Profile: %s; mode: dry-run (offline; no sudo, network, or writes)\n' "${PROFILE}"
   print_games_repo_plan_lines
   printf 'PLAN: stop unless http://192.168.1.11:8080 answers (the games come only from the LAN repository)\n'
+  if (( IS_X86_64 )); then
+    printf 'PLAN: Steam client from the RPM Fusion nonfree Steam repository (%s; enabled by override), if missing: %s\n' \
+      "${VENDOR_REPOS_PKG}" "${GAMES_STEAM_PKGS[*]}"
+  else
+    printf 'PLAN: no Steam client (x86_64 only)\n'
+  fi
   printf 'PLAN: %s\n' "$( (( NO_UPGRADE )) && echo 'installed games kept at their versions (--no-upgrade)' || echo 'dnf upgrade --from-repo game-packages <installed games> (the rest of the system is left alone)')"
   printf 'PLAN: every game game-packages publishes for %s except tools, servers, libraries and runtimes (%s)\n' "${ARCH}" "${GAMES_EXCLUDE}"
   printf '      %s,\n' "$(games_side_plan)"
@@ -2842,6 +2848,13 @@ run_games_check() {
     for name in "${GAMES_INSTALL[@]}"; do check_report DRIFT "game ${name}: not installed"; done
     for name in "${GAMES_SKIP[@]}"; do check_report NOTE "game ${name%% *}: skipped, ${name#* }"; done
     check_report NOTE "space: $(games_space_summary)"
+  fi
+  if (( ! IS_X86_64 )); then
+    check_report NOTE "Steam client: x86_64 only"
+  elif rpm -q --quiet "${GAMES_STEAM_PKGS[@]}"; then
+    check_report CURRENT "Steam client (${GAMES_STEAM_PKGS[*]})"
+  else
+    check_report DRIFT "Steam client: not installed (${GAMES_STEAM_PKGS[*]})"
   fi
   check_games_firewall
   if (( CHECK_DRIFT )); then
@@ -3092,6 +3105,41 @@ run_games_repo_apply() {
   log "Done: game-packages is configured; install from it with: sudo dnf install <package>"
 }
 
+# install_games_steam: the Steam client for the games and big-games profiles
+# (full installs it with its package set): RPM Fusion's steam from the
+# repository Fedora ships disabled, switched on by the same override full uses,
+# with the 32-bit Vulkan stack full adds. Installed if missing; Steam updates
+# itself. x86_64 only, like Steam's i686 runtime. Returns 1 on failure.
+GAMES_STEAM_PKGS=(steam mesa-vulkan-drivers.i686 vulkan-loader.i686)
+install_games_steam() {
+  local -a missing=()
+  local pkg
+  if (( ! IS_X86_64 )); then
+    note "Steam client: x86_64 only; skipped on ${ARCH}"
+    return 0
+  fi
+  log "Steam client (RPM Fusion nonfree Steam repository)"
+  if ! rpm -q --quiet "${VENDOR_REPOS_PKG}"; then
+    sudo dnf -y install "${VENDOR_REPOS_PKG}" || return 1
+  fi
+  retire_vendor_repo_duplicates
+  put_file -s "${FILES}/etc/dnf/repos.override.d/80-rpmfusion-nonfree-steam.repo" \
+    /etc/dnf/repos.override.d/80-rpmfusion-nonfree-steam.repo
+  if ! dnf_repo_enabled rpmfusion-nonfree-steam; then
+    warn "the RPM Fusion Steam repository is not enabled"
+    return 1
+  fi
+  for pkg in "${GAMES_STEAM_PKGS[@]}"; do
+    rpm -q --quiet "${pkg}" || missing+=("${pkg}")
+  done
+  if (( ${#missing[@]} == 0 )); then
+    note "Steam client: installed"
+    return 0
+  fi
+  sudo dnf -y install -- "${missing[@]}" || return 1
+  note "Steam client: installed now"
+}
+
 run_games_apply() {
   local name
   log "Fedora ${FEDORA_VERSION} on ${ARCH} (profile: ${PROFILE}$( (( NO_UPGRADE )) && echo '; --no-upgrade'))"
@@ -3108,6 +3156,9 @@ run_games_apply() {
   # shellcheck disable=SC2064 # expand ${GAMES_CACHE} now, while it is set
   trap "sudo rm -rf -- '${GAMES_CACHE}'; cleanup" EXIT
   DNF_GAMES=(-y --setopt=install_weak_deps=False --setopt=keepcache=False "--setopt=system_cachedir=${GAMES_CACHE}")
+
+  GAMES_STEAM_FAILED=0
+  install_games_steam || { GAMES_STEAM_FAILED=1; warn "the Steam client was not installed"; }
 
   log "Selecting games"
   select_games game_records_fedora
@@ -3137,6 +3188,7 @@ run_games_apply() {
   (( ! ${#GAMES_FAILED[@]} )) || warn "not installed: ${GAMES_FAILED[*]}"
   apply_games_firewall
   (( ! ${#GAMES_FAILED[@]} )) || die "not installed: ${GAMES_FAILED[*]}"
+  (( ! GAMES_STEAM_FAILED )) || die "the Steam client was not installed"
 }
 
 # keep_installed <command|rpm:name>: with --no-upgrade, succeed (and skip the

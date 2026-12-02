@@ -196,7 +196,11 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   `[multilib]`; on Windows GooGet) and installs
   every game the repository publishes for that platform and architecture. Tools,
   servers, libraries and runtimes are left out (games pull in what they need). It takes only
-  the games under 50 GiB installed; the larger ones belong to big-games. Where a
+  the games under 50 GiB installed; the larger ones belong to big-games. It also installs the
+  Steam client if it's missing, the same way full does: `steam` and the lib32 graphics drivers
+  from `[multilib]` on Arch, `steam` from RPM Fusion's nonfree Steam repository on Fedora x86_64,
+  and `Valve.Steam` from WinGet on Windows. The repository's Steam games don't need the client
+  (they use the Goldberg emulator), but it's there for Steam's own library. Where a
   game comes from several sources, an installed copy is kept and otherwise GOG wins,
   then Steam, then archive.org and the rest (`lib/select-games.awk`; the Windows
   script mirrors it). The largest games are left out until at least 20% of the

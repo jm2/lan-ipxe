@@ -407,6 +407,9 @@ $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary
 # installed size (download x $GamesSizeFactor), big-games the ones at or over
 # it, with their other sources, DLC and engines (Select-GamePackage).
 $GamesSplitBytes = 50GB
+# The games and big-games profiles also install the Steam client from WinGet
+# (full installs it with its own package set), updated like full's packages.
+$GamesWingetPackages = @('Valve.Steam')
 $GamesReservePercent = 20
 $GamesSizeFactor = 1.25
 
@@ -3108,6 +3111,7 @@ function Write-GameProfilePlan {
     Write-Note "    least $GamesReservePercent% of the Program Files drive stays free (size: .goo download x $GamesSizeFactor);"
     Write-Note '    installed games updated first; one googet install per game from that repo only (-sources),'
     Write-Note '    its cached .goo cleared afterwards; stops while enthoo is unreachable'
+    Write-Note "Steam client from WinGet: $($GamesWingetPackages -join ', ') (installed if missing, otherwise upgraded unless -NoUpgrade)"
     Write-DesktopGamesPlan
 }
 
@@ -3138,6 +3142,13 @@ function Invoke-GameProfileCheck {
     Write-GameSpace -Selection $selection
 }
 
+function Invoke-GameSteamCheck {
+    Write-Step 'Steam client'
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) { Write-Note 'NOTE    Steam client: not queried; winget not found'; return }
+    $inventory = @(Get-WingetInventory)
+    foreach ($id in $GamesWingetPackages) { Write-State ($inventory -contains $id) $id $(if ($inventory -contains $id) { '' } else { 'not installed' }) }
+}
+
 # The setup shared by the games, big-games and games-repo profiles: GooGet and its
 # game-packages repo. Returns the googet install; throws when googet is
 # unusable.
@@ -3154,10 +3165,24 @@ function Invoke-GameRepoSetup {
     return [pscustomobject]@{ GooGet = $googet }
 }
 
+# The Steam client for the games and big-games profiles. Returns the WinGet
+# result, or $null when winget is missing (Steam is then skipped, not failed).
+function Invoke-GameSteamStep {
+    param([switch]$NoUpgrade)
+    Write-Step "Steam client (WinGet: $($GamesWingetPackages -join ', '))"
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        Write-Warning 'winget not found; the Steam client is skipped. Install/update "App Installer" from the Microsoft Store, then re-run.'
+        return $null
+    }
+    return Invoke-WingetPackageSet -InstalledIds (Get-WingetInventory) -DesiredIds $GamesWingetPackages `
+        -LegacyIds @() -HostIds @() -NoUpgrade:$NoUpgrade
+}
+
 function Invoke-GameProfile {
     param([switch]$NoUpgrade)
-    $result = [pscustomobject]@{ Failed = @(); Installed = 0; Kept = 0; Skipped = 0 }
+    $result = [pscustomobject]@{ Failed = @(); Installed = 0; Kept = 0; Skipped = 0; Steam = $null }
     $setup = Invoke-GameRepoSetup -NoUpgrade:$NoUpgrade
+    $result.Steam = Invoke-GameSteamStep -NoUpgrade:$NoUpgrade
     $googet = $setup.GooGet
     if (-not (Test-GooGetRepoReachable)) { throw "$GooGetRepoUrl is unreachable; the games profile installs only from the LAN game-packages repo" }
     Write-Step 'Selecting games'
@@ -3474,6 +3499,7 @@ if ($WorkstationProfile -in @('games', 'big-games')) {
     $script:DriftCount = 0
     if ($Check) {
         Invoke-GameProfileCheck
+        Invoke-GameSteamCheck
         Invoke-DesktopGamesCheck
         Write-Step 'Summary'
         Write-Note "$script:DriftCount drifted item(s)"
@@ -3489,8 +3515,12 @@ if ($WorkstationProfile -in @('games', 'big-games')) {
     Write-Step 'Summary'
     Write-Note "$($WorkstationProfile): $($gamesResult.Installed) installed now, $($gamesResult.Kept) already installed, $($gamesResult.Skipped) skipped, $($gamesResult.Failed.Count) failed"
     if ($gamesResult.Failed.Count) { Write-Note "failed: $($gamesResult.Failed -join ', ')" }
+    $steam = $gamesResult.Steam
+    $steamFailed = $steam -and $steam.Failed.Count
+    if (-not $steam) { Write-Note 'Steam client: skipped (winget not found)' }
+    else { Write-Note "Steam client: $(if ($steam.Installed.Count) { 'installed now' } elseif ($steamFailed) { 'failed' } elseif ($steam.Deferred.Count) { 'deferred' } else { 'present' })" }
     Write-DesktopGamesSummary -Result $desktopGamesResult
-    if ($gamesResult.Failed.Count -or $desktopGamesResult.Failed.Count) { exit 1 }
+    if ($gamesResult.Failed.Count -or $steamFailed -or $desktopGamesResult.Failed.Count) { exit 1 }
     exit 0
 }
 
