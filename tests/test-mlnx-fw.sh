@@ -129,6 +129,9 @@ test_helpers() (
   parse_args -d 1 --yes >/dev/null 2>&1 && fail '--yes needs an image, --online or --skip-flash'
   parse_args -d 1 -i x --yes --uefi --no-reset --all-matching >/dev/null || fail 'valid flags'
   [[ ${DO_UEFI} == yes && ${DO_RESET} == no && ${ALL_MATCHING} == 1 && ${ASSUME_YES} == 1 ]] || fail 'flag values'
+  [[ ${DO_BACKUP} == ask ]] || fail 'the backup is asked for by default'
+  parse_args -d 1 -i x --backup >/dev/null && [[ ${DO_BACKUP} == yes ]] || fail '--backup'
+  parse_args -d 1 -i x --no-backup >/dev/null && [[ ${DO_BACKUP} == no ]] || fail '--no-backup'
 )
 
 # --- whole runs ---------------------------------------------------------------------
@@ -192,6 +195,32 @@ test_runs() {
   reset_cards
   STUB_RI_FAIL=1 run -d 1 -i "${T}/std.bin" --yes --no-backup --no-uefi --no-reset || fail '--no-backup run failed'
   [[ -n $(burns) ]] && ! grep -q ' ri ' "${T}/calls" || fail '--no-backup still read the firmware back'
+
+  # Interactive: the backup is a y/n prompt before the YES confirmation. n
+  # skips it; Enter keeps it; anything else asks again; --backup skips the
+  # question. (read -p shows no prompt on piped input, so the answers' effects
+  # are checked.)
+  reset_cards
+  printf 'n\nYES\n' | run -d 1 -i "${T}/std.bin" --no-uefi --no-reset --backup-dir "${backups}" \
+    || fail "interactive no-backup run failed: $(cat "${T}/out")"
+  [[ -n $(burns) ]] && ! grep -q ' ri ' "${T}/calls" || fail 'answering n still read the firmware back'
+  grep -q 'Burning without a backup' "${T}/out" || fail 'no warning when burning without a backup'
+  reset_cards
+  printf '\nYES\n' | run -d 1 -i "${T}/std.bin" --no-uefi --no-reset --backup-dir "${backups}" \
+    || fail "interactive default-backup run failed: $(cat "${T}/out")"
+  grep -q ' ri ' "${T}/calls" && [[ -n $(burns) ]] || fail 'Enter at the backup prompt did not back up'
+  reset_cards
+  printf 'maybe\ny\nYES\n' | run -d 1 -i "${T}/std.bin" --no-uefi --no-reset --backup-dir "${backups}" \
+    || fail "interactive re-asked run failed: $(cat "${T}/out")"
+  [[ $(grep -c 'Please answer y or n' "${T}/out") == 1 ]] || fail "an invalid answer was not asked again: $(cat "${T}/out")"
+  grep -q ' ri ' "${T}/calls" && [[ -n $(burns) ]] || fail 'y at the backup prompt did not back up and burn'
+  reset_cards
+  printf 'YES\n' | run -d 1 -i "${T}/std.bin" --backup --no-uefi --no-reset --backup-dir "${backups}" \
+    || fail "--backup run failed: $(cat "${T}/out")"
+  # Had it asked, YES would be an invalid answer and nothing would be left
+  # for the burn confirmation.
+  ! grep -q 'Please answer' "${T}/out" && grep -q ' ri ' "${T}/calls" && [[ -n $(burns) ]] \
+    || fail "--backup still asked or skipped the backup: $(cat "${T}/out")"
 
   # A zip from a URL, with a checksum: right one burns, wrong one refuses.
   reset_cards

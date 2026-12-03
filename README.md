@@ -884,10 +884,11 @@ them):
 - **Repeat runs:** `--device`, `--uefi`/`--no-uefi`, `--reset`/`--no-reset` and `--yes`
   make a repeat run one command. `--all-matching` also flashes every other card with the
   same PSID and family.
-- **Backup:** before each burn it reads the card's current firmware back with
-  `mstflint ri`, along with its query and `mstconfig` output, into a dated folder under
-  `/var/lib/lan-ipxe/mlnx-fw-backups`. A failed read-back blocks the burn unless
-  `--no-backup` is given.
+- **Backup:** before each burn it asks (y/n, Enter = yes) whether to read the card's
+  current firmware back with `mstflint ri`, along with its query and `mstconfig` output,
+  into a dated folder under `/var/lib/lan-ipxe/mlnx-fw-backups`. `--backup` or
+  `--no-backup` answers the question in advance, and `--yes` backs up. Once you choose a
+  backup, a failed read-back blocks the burn.
 - **OEM cards:** it lists the NVIDIA models of the same family from the KCORES list,
   with their part number, PSID, ports and speed. On a cross-flash it shows which model
   the image is for, and refuses an image KCORES places in another family.

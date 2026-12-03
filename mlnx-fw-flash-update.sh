@@ -12,8 +12,9 @@
 #   mlnx-fw-flash-update.sh -d 0000:03:00.0 -i https://.../fw.bin.zip --checksum <sha256> \
 #       --all-matching --uefi --reset --yes
 #
-# Safety: the card's current firmware is read back into a dated backup folder
-# before any burn (unless --no-backup); an unqueryable card, a wrong-family
+# Safety: before any burn it offers to read the card's current firmware back
+# into a dated backup folder (y/n, Enter = yes; --backup/--no-backup answer
+# it, and --yes backs up); an unqueryable card, a wrong-family
 # image and a checksum mismatch are always refused; a downgrade needs
 # --allow-downgrade (or typing DOWNGRADE); and with --yes a cross-flash (PSID
 # change) also needs --allow-crossflash.
@@ -43,7 +44,9 @@ UEFI PXE. Without options it asks for everything.
       --allow-downgrade    allow an image older than the card's firmware
       --allow-crossflash   allow a PSID change without asking (needed with --yes)
       --backup-dir DIR     where firmware backups go (default: ${DEFAULT_BACKUP_DIR})
-      --no-backup          do not read the current firmware back before burning
+      --backup | --no-backup
+                           read the current firmware back before burning
+                           (default: ask, Enter = yes; with --yes, back up)
   -y, --yes                answer yes to confirmations (the safety checks above stay)
   -h, --help               this help
 EOF
@@ -434,11 +437,31 @@ backup_firmware() {
     mstconfig -d "$dev" query >"$dir/mstconfig.txt" 2>&1 || true
     if ! mstflint -d "$dev" ri "$dir/firmware.bin" || [[ ! -s "$dir/firmware.bin" ]]; then
         echo "[-] Reading the current firmware back failed; not burning without a backup."
-        echo "    (pass --no-backup to burn anyway)"
+        echo "    (answer n at the backup prompt, or pass --no-backup, to burn without one)"
         return 1
     fi
     echo "[+] Backup saved: $dir/firmware.bin"
     echo "    Restore with: mstflint -d $dev -i $dir/firmware.bin -allow_psid_change burn"
+}
+
+# want_backup <index>: whether to back the card's firmware up before burning.
+# --backup/--no-backup decide; --yes backs up; otherwise a y/n prompt where
+# Enter (or end of input) keeps the backup.
+want_backup() {
+    local answer
+    case "$DO_BACKUP" in
+        yes) return 0 ;;
+        no) return 1 ;;
+    esac
+    [[ $ASSUME_YES -eq 1 ]] && return 0
+    while true; do
+        read -r -p "Back up the current firmware of ${DEV_ARRAY[$1]} to $BACKUP_DIR first? [Y/n]: " answer || return 0
+        case "$answer" in
+            "" | [yY] | [yY][eE][sS]) return 0 ;;
+            [nN] | [nN][oO]) return 1 ;;
+        esac
+        echo "    Please answer y or n."
+    done
 }
 
 # flash_command <index> <bin> <crossflash 0|1> <assume-yes 0|1>: the mstflint
@@ -588,10 +611,10 @@ flash_device() {
         echo "[+] Standard update (PSIDs match)."
     fi
 
-    if [[ $NO_BACKUP -ne 1 ]]; then
+    if want_backup "$i"; then
         backup_firmware "$i" || return 1
     else
-        echo "[!] --no-backup: burning without reading the current firmware back."
+        echo "[!] Burning without a backup of the current firmware."
     fi
 
     mapfile -t cmd < <(flash_command "$i" "$bin" "$crossflash" "$ASSUME_YES")
@@ -626,8 +649,10 @@ online_update() {
         return 0
     fi
     [[ -n "$latest" ]] && echo "[*] Latest available: $latest (card runs ${DEV_FW[i]})"
-    if [[ $NO_BACKUP -ne 1 ]]; then
+    if want_backup "$i"; then
         backup_firmware "$i" || return 1
+    else
+        echo "[!] Updating without a backup of the current firmware."
     fi
     if ! confirm "Let mlxfwmanager download and burn it on $dev? Type 'YES': " YES; then
         echo "Online update aborted by user."
@@ -694,7 +719,7 @@ require_tools() {
 
 parse_args() {
     LIST_ONLY=0 DEVICE_ARG="" IMAGE_ARG="" CHECKSUM="" ONLINE=0 ALL_MATCHING=0 SKIP_FLASH=0
-    DO_UEFI=ask DO_RESET=ask ALLOW_DOWNGRADE=0 ALLOW_CROSSFLASH=0 NO_BACKUP=0 ASSUME_YES=0
+    DO_UEFI=ask DO_RESET=ask ALLOW_DOWNGRADE=0 ALLOW_CROSSFLASH=0 DO_BACKUP=ask ASSUME_YES=0
     BACKUP_DIR=$DEFAULT_BACKUP_DIR
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -712,7 +737,8 @@ parse_args() {
             --allow-downgrade) ALLOW_DOWNGRADE=1 ;;
             --allow-crossflash) ALLOW_CROSSFLASH=1 ;;
             --backup-dir) BACKUP_DIR=${2:?--backup-dir needs a value}; shift ;;
-            --no-backup) NO_BACKUP=1 ;;
+            --backup) DO_BACKUP=yes ;;
+            --no-backup) DO_BACKUP=no ;;
             -y|--yes) ASSUME_YES=1 ;;
             -h|--help) usage; exit 0 ;;
             *) echo "[-] Unknown option: $1"; usage; return 1 ;;
