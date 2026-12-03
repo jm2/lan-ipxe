@@ -10,13 +10,24 @@ Three roles, three sets of scripts:
 
 | Host | Role | Runs |
 |---|---|---|
-| PXE server (Fedora Linux, `192.168.1.11`) | TFTP (`/srv/tftp`), HTTP on `:81` (`/srv/http/pxe`), iSCSI target (LIO/targetcli) | `update-pxe-images.sh`, `build_archiso.sh` |
+| PXE server (enthoo: Arch Linux, `192.168.1.11`) | TFTP (`/srv/tftp`), HTTP on `:81` (`/srv/http/pxe`), proxy DHCP (PXE answers only), iSCSI target (LIO/targetcli) | `update-pxe-images.sh`, `build_archiso.sh` |
 | Windows build machine | Builds the Win11 iSCSI boot image | `build_win11pxe.ps1` + the `Get-*.ps1` scrapers |
-| Clients | UEFI/BIOS PXE boot into the generated menu | — |
+| Clients | x86_64 UEFI, ARM64 UEFI and BIOS PXE boot into the generated menu | — |
 
-Boot flow: DHCP → TFTP (`ipxe.efi` / `undionly.kpxe`) → `default.ipxe` menu →
-live boot from public mirrors / netboot.xyz assets / local HTTP artifacts /
-Windows 11 via iSCSI `sanboot`.
+Boot flow: DHCP (the router hands out the address; the PXE server's proxy DHCP names
+the boot file for the client type) → TFTP (`ipxe.efi` for x86_64 UEFI, `ipxe-arm64.efi`
+for ARM64 UEFI, `undionly.kpxe` for BIOS) → `default.ipxe` menu → live boot from public
+mirrors / netboot.xyz assets / local HTTP artifacts / Windows 11 via iSCSI `sanboot`.
+
+**Router (UniFi gateway) settings:** in the LAN network's DHCP settings, turn **Network
+Boot** and **TFTP Server** off. A UniFi gateway can name only one boot file for every
+client: iPXE would get `ipxe.efi` again and load itself in a loop, and ARM64 and BIOS
+clients would get an x86 UEFI binary. The proxy DHCP answers that part instead, but only
+with Network Boot off: iPXE prefers the router's boot file to the proxy's, so leaving it
+on brings the loop back for any iPXE without the embedded chain script. Leave
+the gateway's other DHCP options (43 for UniFi adoption, 119, 138) as they are. The proxy
+reaches only the PXE server's own network (`PXE_LAN_CIDR`); a client on another VLAN
+would need a DHCP relay.
 
 ## Components
 
@@ -44,32 +55,44 @@ Feature toggles (edit the variables at the top of the script):
   an NBD-root boot entry.
 - `ENABLE_CUSTOM_ARCHISO` — add menu entries for the custom archiso image (below).
 - `ENABLE_WIN11_PXE` — add the Windows 11 iSCSI `sanboot` entry.
-- `ENABLE_PROXY_DHCP` — answer PXE from this server with a proxy DHCP. This is for a
+- `ENABLE_PROXY_DHCP` (on) — answer PXE from this server with a proxy DHCP. This is for a
   router whose DHCP gives every client a single boot file, such as a UniFi gateway's
   "Network Boot". With such a router, iPXE gets `ipxe.efi` again and loads itself in a
   loop, and ARM64 and BIOS clients can't be served at all. A dedicated dnsmasq
   (`lan-ipxe-proxydhcp.service`, config in `/etc/lan-ipxe/proxydhcp.conf`) answers only
   the PXE part. It gives each client type the right iPXE binary, then `default.ipxe`
-  once iPXE asks. The router keeps handing out addresses: turn its Network Boot off.
-  It serves no DNS, leases or TFTP. Each run validates the config with
+  once iPXE asks. The router keeps handing out addresses: turn its Network Boot and
+  TFTP Server options off (see the router settings above). It serves no DNS or TFTP and
+  keeps no lease file (`leasefile-ro`). It answers only on the interface that holds the
+  server's address (`br0` on enthoo; set `PROXY_DHCP_INTERFACE` to choose another), and
+  `bind-dynamic` binds its sockets to that interface alone, so another DHCP server on
+  the host (libvirt, podman) can still use port 67. Each run validates the config with
   `dnsmasq --test` and restarts the service when it changes. With firewalld running,
   it opens the needed ports through two policies of its own: `lan-ipxe-pxe` (proxy
   DHCP 4011, TFTP and the HTTP port, from the LAN zone) and `lan-ipxe-pxe-dhcp` (DHCP
   discovery, which arrives from `0.0.0.0` on the interface's zone). The workstation
   scripts rewrite their zones whole but leave these policies alone. Turning the
   setting off removes the service, its files and the policies.
-- `ENABLE_IPXE_BUILD` — build iPXE (pinned to v2.0.0) with a script embedded that chains
-  `default.ipxe` from this server. It replaces `ipxe.efi` and `undionly.kpxe`
-  (`ipxe-arm64.efi` only when built on ARM64), so the binary ignores the DHCP filename.
-  It needs git, make, gcc, perl and the liblzma headers. It rebuilds only when the pinned
-  commit or the script changes.
+- `ENABLE_IPXE_BUILD` (on) — build iPXE (pinned to v2.0.0) with a script embedded that
+  chains `default.ipxe` from this server, so the binary ignores the DHCP filename. On an
+  x86_64 host it replaces `ipxe.efi` and `undionly.kpxe`, and also `ipxe-arm64.efi` when
+  the ARM64 cross compiler is installed (`IPXE_ARM64_CROSS`, `aarch64-linux-gnu-`: the
+  `aarch64-linux-gnu-gcc` package on Arch, `gcc-aarch64-linux-gnu` on Fedora). Without
+  it, `ipxe-arm64.efi` stays as it is: the stock binary still works, because the proxy
+  DHCP and `autoexec.ipxe` send it to the menu. An ARM64 host builds `ipxe-arm64.efi`
+  natively. It needs git, make, gcc, perl and the liblzma headers. It builds with
+  `NO_WERROR=1`, since GCC 16 turns harmless warnings in the iPXE v2.0.0 source into
+  errors. Each build (native, ARM64) rebuilds only when the pinned commit or the script
+  changes, and a failed one keeps the binaries it would have replaced.
 
 Every run also publishes `autoexec.ipxe` next to the menu, with the same chain script.
-iPXE looks for it before trusting DHCP, so an iPXE that can read it goes straight to
-the menu.
+A UEFI iPXE downloads it from the TFTP server it was loaded from before it looks at the
+DHCP filename, so even the stock binaries go straight to the menu. The chain script
+tries three times to get an address and load the menu. Then it exits, and the firmware
+moves on to its next boot option (normally the local disk).
 
-If `/srv/http/pxe` or `/srv/tftp` is not writable (e.g. run without root), the script
-falls back to `./pxe_test/` — useful as a dry run.
+The script needs root for the server paths. Run it with `--test` (or `DRY_RUN=true`) to
+generate everything into `./pxe_test/` instead, without touching systemd.
 
 ### Windows 11 iSCSI boot ("Win2Go") — `build_win11pxe.ps1`
 
