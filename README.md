@@ -323,6 +323,12 @@ machine checks and PCIe errors. They go to the journal and to a local database. 
 memory controller is supported. A rising count of corrected errors on an ECC machine is an
 early sign that a DIMM is failing.
 
+On GNOME (Fedora and Arch), core and full runs make Google Chrome the default web browser.
+`/etc/xdg/gnome-mimeapps.list` sets it for every user, ahead of Fedora's own list, which names
+Firefox. At the end of the run, a default you saved yourself is moved to Chrome only when it is
+still Firefox or unset. Any other browser you picked stays. `--check` reports a Firefox or unset
+default as drift.
+
 On GNOME (Fedora and Arch), full, games, big-games and games-repo runs add a **Games** folder to
 the app grid, the counterpart of the macOS Dock's Games folder. It is defined in
 `/etc/dconf/db/local.d/30-games-folder` and gathers every launcher in the freedesktop
@@ -659,7 +665,8 @@ Dotfiles and system config consumed by the workstation setup scripts: `bashrc`,
 `etc/cron.daily/pacman-update` (unattended Arch updates + reboot scheduling),
 `etc/dnf/automatic.conf` (Fedora automatic updates + reboot when needed),
 `etc/dnf/libdnf5.conf.d/80-protobuf3-c.conf` (Fedora 45 protobuf-c repair),
-`etc/dconf/db/gdm.d/10-font-settings`, Fedora repo definitions under
+`etc/dconf/db/gdm.d/10-font-settings`, `etc/xdg/gnome-mimeapps.list` (Google Chrome as
+GNOME's default browser), Fedora repo definitions under
 `etc/yum.repos.d/` (including the disabled-by-default `wazuh.repo`), and the Fedora
 Antigravity desktop entry under `usr/share/applications/`. `etc/pacman.conf` is kept
 for reference only — the Arch script deliberately does not install it.

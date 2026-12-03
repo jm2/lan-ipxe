@@ -2438,6 +2438,82 @@ rtl8159_firmware_current() {
   fi
 }
 
+# GNOME's default web browser: Google Chrome. files/etc/xdg/gnome-mimeapps.list
+# sets it for everyone; reconcile_default_browser also moves the invoking
+# user's own saved default to Chrome when it is still the distribution's
+# Firefox (or unset), and keeps any other browser the user picked.
+DEFAULT_BROWSER=google-chrome.desktop
+DEFAULT_BROWSER_TYPES=(x-scheme-handler/http x-scheme-handler/https text/html application/xhtml+xml)
+DISTRO_BROWSERS=(firefox.desktop org.mozilla.firefox.desktop)
+
+# browser_default <mime-type>: the invoking user's effective default as GNOME
+# resolves it (gnome-mimeapps.list is read only for a GNOME desktop; C locale
+# so the message parses whatever the user's language).
+browser_default() {
+  LC_ALL=C XDG_CURRENT_DESKTOP=GNOME gio mime "$1" 2>/dev/null | sed -n 's/^Default application for .*: //p' || true
+}
+
+# replaceable_browser <desktop-id>: unset or the distribution's Firefox, which
+# Chrome replaces; any other browser is the user's own choice.
+replaceable_browser() {
+  [[ -z $1 || " ${DISTRO_BROWSERS[*]} " == *" $1 "* ]]
+}
+
+# browser_check_ready: gio is there to read defaults and Chrome is installed.
+browser_check_ready() {
+  command -v gio >/dev/null && desktop_id_present "${DEFAULT_BROWSER}"
+}
+
+reconcile_default_browser() {
+  local type current changed=0 kept=""
+  if ! browser_check_ready; then
+    note "default browser: needs gio and ${DEFAULT_BROWSER}; system default only (re-run once both are installed)"
+    return 0
+  fi
+  for type in "${DEFAULT_BROWSER_TYPES[@]}"; do
+    current=$(browser_default "${type}")
+    [[ ${current} == "${DEFAULT_BROWSER}" ]] && continue
+    if replaceable_browser "${current}"; then
+      XDG_CURRENT_DESKTOP=GNOME gio mime "${type}" "${DEFAULT_BROWSER}" >/dev/null 2>&1 \
+        || warn "could not make ${DEFAULT_BROWSER} the default for ${type}"
+      changed=1
+    else
+      kept=${current}
+    fi
+  done
+  if [[ -n ${kept} ]]; then
+    note "default browser: kept your choice (${kept}) for some web types"
+  elif (( changed )); then
+    note "default browser: ${DEFAULT_BROWSER} (set now)"
+  else
+    note "default browser: ${DEFAULT_BROWSER}"
+  fi
+}
+
+# default_browser_status: the --check verdict as "STATUS message" (nothing
+# when there is nothing to check yet: no gio, or Chrome not installed, which
+# the package check reports).
+default_browser_status() {
+  local type current drift="" kept=""
+  browser_check_ready || return 0
+  for type in "${DEFAULT_BROWSER_TYPES[@]}"; do
+    current=$(browser_default "${type}")
+    [[ ${current} == "${DEFAULT_BROWSER}" ]] && continue
+    if replaceable_browser "${current}"; then
+      drift+=" ${type}=${current:-unset}"
+    else
+      kept=${current}
+    fi
+  done
+  if [[ -n ${drift} ]]; then
+    printf 'DRIFT default browser:%s (not %s)\n' "${drift}" "${DEFAULT_BROWSER}"
+  elif [[ -n ${kept} ]]; then
+    printf 'NOTE default browser: %s for some web types (your choice; kept)\n' "${kept}"
+  else
+    printf 'CURRENT default browser %s\n' "${DEFAULT_BROWSER}"
+  fi
+}
+
 # The app-grid Games folder (full, games, big-games and games-repo profiles) gathers
 # every launcher in the freedesktop Game category, whatever installed it:
 # game-packages, Flathub, or a package installed by hand. Dash to Dock cannot
@@ -3433,6 +3509,7 @@ select_profile() {
     "etc/dnf/libdnf5.conf.d/80-protobuf3-c.conf|/etc/dnf/libdnf5.conf.d/80-protobuf3-c.conf"
     "etc/dconf/db/gdm.d/10-font-settings|/etc/dconf/db/gdm.d/10-font-settings"
     "etc/dconf/db/local.d/00-workstation|/etc/dconf/db/local.d/00-workstation"
+    "etc/xdg/gnome-mimeapps.list|/etc/xdg/gnome-mimeapps.list"
     "etc/dconf/db/local.d/10-shell-fedora|/etc/dconf/db/local.d/10-shell"
     "usr/local/share/icons/gnome-adwaita/index.theme|/usr/local/share/icons/gnome-adwaita/index.theme"
     "etc/audit/rules.d/50-workstation.rules|/etc/audit/rules.d/50-workstation.rules"
@@ -3532,6 +3609,7 @@ print_plan() {
   for entry in "${MANAGED_FILES[@]}"; do
     printf '  %s -> %s\n' "files/${entry%%|*}" "${entry#*|}"
   done
+  printf 'PLAN: default browser google-chrome.desktop (/etc/xdg/gnome-mimeapps.list; your saved Firefox or unset default moves to it, another browser you picked stays)\n'
   printf 'PLAN: enable %d services:\n' "${#SELECTED_SERVICES[@]}"
   printf '  %s\n' "${SELECTED_SERVICES[@]}"
   printf 'PLAN: graphical.target default, cockpit.socket, dnf5-automatic.timer\n'
@@ -3648,7 +3726,7 @@ check_security_state() {
 }
 
 check_state() {
-  local entry pkg id unit repo repolist groups='' groups_ok=0 tool src dst
+  local entry pkg id unit repo repolist groups='' groups_ok=0 tool src dst status
   local rustup=${CARGO_HOME:-${HOME}/.cargo}/bin/rustup components
   printf 'Profile: %s; mode: check (read-only)\n' "${PROFILE}"
   repolist=$(dnf -q repolist --enabled 2>/dev/null) || repolist=''
@@ -3762,6 +3840,8 @@ check_state() {
   else
     check_report DRIFT "RTL8159 firmware ${RTL8159_FW}: missing, different, or superseded by the distro's copy"
   fi
+  status=$(default_browser_status)
+  [[ -z ${status} ]] || check_report "${status%% *}" "${status#* }"
   if freon_sensors_current; then
     check_report CURRENT "file ${FREON_SENSORS_KEYFILE} (rendered)"
   else
@@ -4474,6 +4554,7 @@ log "GNOME desktop defaults"
 DCONF_CHANGED=0
 put_file -s "${FILES}/etc/dconf/db/local.d/00-workstation" /etc/dconf/db/local.d/00-workstation
 (( PUT_FILE_CHANGED )) && DCONF_CHANGED=1
+put_file -s "${FILES}/etc/xdg/gnome-mimeapps.list" /etc/xdg/gnome-mimeapps.list
 put_file -s "${FILES}/etc/dconf/db/local.d/10-shell-fedora" /etc/dconf/db/local.d/10-shell
 (( PUT_FILE_CHANGED )) && DCONF_CHANGED=1
 apply_freon_sensors
@@ -4515,4 +4596,5 @@ reconcile_user_gnome background-logo@fedorahosted.org \
   appindicatorsupport@rgcjonas.gmail.com dash-to-dock@micxgx.gmail.com \
   freon@UshakovVasilii_Github.yahoo.com \
   system-monitor@gnome-shell-extensions.gcampax.github.com "${DING_UUID}"
+reconcile_default_browser
 log "Done. Newly enabled services, zram and the default target take effect on the next boot."

@@ -1,0 +1,9 @@
+# Installed by setup-fedora-workstation.sh and setup-arch-workstation.sh:
+# Google Chrome as GNOME's default web browser for every user. /etc/xdg comes
+# before the distribution's /usr/share/applications/gnome-mimeapps.list (which
+# names Firefox on Fedora); a user's own ~/.config/mimeapps.list still wins.
+[Default Applications]
+x-scheme-handler/http=google-chrome.desktop
+x-scheme-handler/https=google-chrome.desktop
+text/html=google-chrome.desktop
+application/xhtml+xml=google-chrome.desktop

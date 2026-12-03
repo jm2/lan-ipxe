@@ -387,6 +387,84 @@ test_strv_merge() (
   [[ $(strv_merge "['a', 'b']" "" "@as []" b a) == "['a', 'b']" ]]
 )
 
+# Default browser with a stubbed gio: Firefox or unset moves to Chrome, Chrome
+# stays, another browser the user picked is kept, nothing before Chrome is in.
+test_default_browser_stub() (
+  load_helpers "$1"
+  local root=${TEST_ROOT}/browser-stub-${1%.sh} type
+  local -A mime=()
+  install -d "${root}/share/applications"
+  # shellcheck disable=SC2034  # read by the sourced desktop_id_present
+  APP_DATA_DIRS=("${root}/share")
+  note() { :; }
+  gio() {
+    [[ $1 == mime && ${XDG_CURRENT_DESKTOP:-} == GNOME ]] || return 1
+    if (( $# == 3 )); then mime[$2]=$3; return 0; fi
+    if [[ -n ${mime[$2]:-} ]]; then
+      printf 'Default application for \xe2\x80\x9c%s\xe2\x80\x9d: %s\nRegistered applications:\n' "$2" "${mime[$2]}"
+    else
+      printf 'No default applications for \xe2\x80\x9c%s\xe2\x80\x9d\n' "$2"
+      return 2
+    fi
+  }
+
+  mime[x-scheme-handler/https]=firefox.desktop
+  reconcile_default_browser
+  [[ ${mime[x-scheme-handler/https]} == firefox.desktop ]] || fail 'changed the default before Chrome was installed'
+  [[ -z $(default_browser_status) ]] || fail 'checked before Chrome was installed'
+
+  : >"${root}/share/applications/google-chrome.desktop"
+  mime[text/html]=org.mozilla.firefox.desktop
+  [[ $(default_browser_status) == 'DRIFT default browser: x-scheme-handler/http=unset x-scheme-handler/https=firefox.desktop text/html=org.mozilla.firefox.desktop application/xhtml+xml=unset (not google-chrome.desktop)' ]] \
+    || fail "status before: $(default_browser_status)"
+  reconcile_default_browser
+  for type in "${DEFAULT_BROWSER_TYPES[@]}"; do
+    [[ ${mime[${type}]} == google-chrome.desktop ]] || fail "${type} is ${mime[${type}]:-unset}"
+  done
+  [[ $(default_browser_status) == 'CURRENT default browser google-chrome.desktop' ]] || fail "status after: $(default_browser_status)"
+
+  mime[x-scheme-handler/https]=brave-browser.desktop
+  reconcile_default_browser
+  [[ ${mime[x-scheme-handler/https]} == brave-browser.desktop ]] || fail "replaced the user's own browser"
+  [[ $(default_browser_status) == 'NOTE default browser: brave-browser.desktop '* ]] || fail "status kept: $(default_browser_status)"
+)
+
+# The same against the real gio and the shipped gnome-mimeapps.list, in a
+# throwaway XDG tree: the distribution's Firefox default, the system file
+# that overrides it, and a user's saved Firefox default moved to Chrome.
+test_default_browser_gio() (
+  load_helpers "$1"
+  local root=${TEST_ROOT}/browser-gio-${1%.sh} id
+  install -d "${root}/data/applications" "${root}/sysconf" "${root}/home/.config" "${root}/home/.local/share"
+  for id in google-chrome firefox brave-browser; do
+    printf '[Desktop Entry]\nType=Application\nName=%s\nExec=/bin/true %%U\nMimeType=%s\n' "${id}" \
+      'text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;' \
+      >"${root}/data/applications/${id}.desktop"
+  done
+  printf '[Default Applications]\nx-scheme-handler/https=firefox.desktop\ntext/html=firefox.desktop\n' \
+    >"${root}/data/applications/gnome-mimeapps.list"
+  export HOME=${root}/home XDG_CONFIG_HOME=${root}/home/.config XDG_DATA_HOME=${root}/home/.local/share \
+    XDG_CONFIG_DIRS=${root}/sysconf XDG_DATA_DIRS=${root}/data
+  # shellcheck disable=SC2034  # read by the sourced desktop_id_present
+  APP_DATA_DIRS=("${root}/data")
+  note() { :; }
+  [[ $(browser_default x-scheme-handler/https) == firefox.desktop ]] || fail 'fixture: distro default'
+  install -m 0644 "${REPO_ROOT}/files/etc/xdg/gnome-mimeapps.list" "${root}/sysconf/gnome-mimeapps.list"
+  [[ $(browser_default x-scheme-handler/https) == google-chrome.desktop ]] || fail 'the shipped list does not win over the distro list'
+  [[ $(browser_default text/html) == google-chrome.desktop ]] || fail 'text/html'
+  [[ $(default_browser_status) == CURRENT* ]] || fail "status: $(default_browser_status)"
+  reconcile_default_browser
+  [[ ! -e ${XDG_CONFIG_HOME}/mimeapps.list ]] || fail 'wrote a user list when the system default already applied'
+
+  printf '[Default Applications]\nx-scheme-handler/https=firefox.desktop\n' >"${XDG_CONFIG_HOME}/mimeapps.list"
+  [[ $(default_browser_status) == DRIFT* ]] || fail "status with a saved Firefox: $(default_browser_status)"
+  reconcile_default_browser
+  [[ $(browser_default x-scheme-handler/https) == google-chrome.desktop ]] || fail 'saved Firefox default not replaced'
+  gio mime x-scheme-handler/https brave-browser.desktop >/dev/null
+  reconcile_default_browser
+  [[ $(browser_default x-scheme-handler/https) == brave-browser.desktop ]] || fail "replaced the user's own browser"
+)
+
 for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   test_put_file "${script}"
   printf 'PASS %s put_file convergence and symlink repair\n' "${script}"
@@ -408,6 +486,14 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   printf 'PASS %s RTL8159 firmware install and distro hand-off\n' "${script}"
   test_wazuh_journald "${script}"
   printf 'PASS %s Wazuh journald collection (ClamAV, rasdaemon) and migration\n' "${script}"
+  test_default_browser_stub "${script}"
+  printf 'PASS %s GNOME default browser (stubbed gio)\n' "${script}"
+  if command -v gio >/dev/null 2>&1; then
+    test_default_browser_gio "${script}"
+    printf 'PASS %s GNOME default browser (gio, shipped gnome-mimeapps.list)\n' "${script}"
+  else
+    printf 'SKIP %s GNOME default browser against gio (not installed)\n' "${script}"
+  fi
 done
 test_freon_refresh
 printf 'PASS Freon boot-time refresh converges on hardware changes\n'
