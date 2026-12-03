@@ -12,19 +12,23 @@ Three roles, three sets of scripts:
 |---|---|---|
 | PXE server (enthoo: Arch Linux, `192.168.1.11`) | TFTP (`/srv/tftp`), HTTP on `:81` (`/srv/http/pxe`), proxy DHCP (PXE answers only), iSCSI target (LIO/targetcli) | `update-pxe-images.sh`, `build_archiso.sh` |
 | Windows build machine | Builds the Win11 iSCSI boot image | `build_win11pxe.ps1` + the `Get-*.ps1` scrapers |
-| Clients | x86_64 UEFI, ARM64 UEFI and BIOS PXE boot into the generated menu | — |
+| Clients | x86_64 UEFI, ARM64 UEFI (Secure Boot on or off) and BIOS PXE boot into the generated menu | — |
 
 Boot flow: DHCP (the router hands out the address; the PXE server's proxy DHCP names
-the boot file for the client type) → TFTP (`ipxe.efi` for x86_64 UEFI, `ipxe-arm64.efi`
-for ARM64 UEFI, `undionly.kpxe` for BIOS) → `default.ipxe` menu → live boot from public
-mirrors / netboot.xyz assets / local HTTP artifacts / Windows 11 via iSCSI `sanboot`.
+the boot file for the client type) → TFTP (UEFI: iPXE's Microsoft-signed shim,
+`x86_64-sb/snponly-shimx64.efi` or `arm64-sb/snponly-shimaa64.efi`, which loads iPXE's
+signed `snponly.efi` beside it; BIOS: `undionly.kpxe`) → `default.ipxe` menu → live boot
+from public mirrors (kernels cached on the PXE server) / netboot.xyz (Clonezilla and its
+own menu) / local HTTP artifacts / Windows 11 via iSCSI
+`sanboot`. With Secure Boot on, Linux entries boot through their distribution's signed
+shim (see `ENABLE_SECURE_BOOT` below).
 
 **Router (UniFi gateway) settings:** in the LAN network's DHCP settings, turn **Network
 Boot** and **TFTP Server** off. A UniFi gateway can name only one boot file for every
 client: iPXE would get `ipxe.efi` again and load itself in a loop, and ARM64 and BIOS
 clients would get an x86 UEFI binary. The proxy DHCP answers that part instead, but only
-with Network Boot off: iPXE prefers the router's boot file to the proxy's, so leaving it
-on brings the loop back for any iPXE without the embedded chain script. Leave
+with Network Boot off: iPXE and the UEFI shim both prefer the router's boot file to the
+proxy's, so leaving it on brings the loop back. Leave
 the gateway's other DHCP options (43 for UniFi adoption, 119, 138) as they are. The proxy
 reaches only the PXE server's own network (`PXE_LAN_CIDR`); a client on another VLAN
 would need a DHCP relay.
@@ -34,10 +38,29 @@ would need a DHCP relay.
 ### PXE menu generator — `update-pxe-images.sh`
 
 Scrapes the Purdue RCAC (PLUG) mirror for the current Debian, Fedora, Rocky, and Ubuntu LTS
-live ISOs (x86_64 and ARM64), resolves matching netboot.xyz kernel/initrd release
-assets via the GitHub API, and generates `/srv/tftp/default.ipxe` with per-distro
-menu entries plus Clonezilla, netboot.xyz, and an iPXE shell. Finishes with a
-HEAD-check pass over the embedded URLs.
+live ISOs and generates `/srv/tftp/default.ipxe` with per-distro menu entries plus
+Clonezilla, netboot.xyz, and an iPXE shell. Finishes with a HEAD-check pass over the
+embedded URLs.
+
+Fedora and Rocky publish their netboot kernels in their repository trees. Debian and
+Ubuntu boot their live ISOs with the kernel and initrd from inside the ISO itself
+(Ubuntu's signed shim too): the script reads them out with HTTP range requests (about
+160 MB of a 2–6 GB image, with a small Python 3 ISO9660 reader) and keeps them in
+`/srv/http/pxe/live/<iso>/`, so clients load them over the LAN while the ISO itself
+still streams from the mirror. They match the ISO exactly and come from Debian and
+Canonical rather than a third party. A file is read again only when the image changes
+(its volume id, creation time or size), and copies the new menu no longer names are
+removed. Ubuntu's ARM64 desktop ISO comes from Canonical's `cdimage.ubuntu.com`; the
+menu uses the newest point release on both architectures. Debian publishes no ARM64
+live ISO, so there is no Debian ARM64 entry.
+
+Both live systems download the whole ISO into RAM before they start, so a client needs
+about the ISO's size in memory plus room to run the desktop: roughly 8 GB for Debian's
+3.5–4 GB desktop ISOs and 12 GB for Ubuntu's 6.5 GB one (16 GB is comfortable). The
+entries pass `root=/dev/ram0`, as Ubuntu's netboot guide does, so the kernel keeps the
+download in an uncapped ramfs; without it the limit is half the RAM. Ubuntu's also pass
+`cloud-config-url=/dev/null`, without which cloud-init downloads the ISO a second time
+after boot and holds the boot up for minutes.
 
 It also adds the official Arch Linux live ISO (x86_64) from the same mirror. It picks
 the newest monthly release directory (`archlinux/iso/YYYY.MM.DD/`) that has all of
@@ -83,11 +106,42 @@ Feature toggles (edit the variables at the top of the script):
   natively. It needs git, make, gcc, perl and the liblzma headers. It builds with
   `NO_WERROR=1`, since GCC 16 turns harmless warnings in the iPXE v2.0.0 source into
   errors. Each build (native, ARM64) rebuilds only when the pinned commit or the script
-  changes, and a failed one keeps the binaries it would have replaced.
+  changes, and a failed one keeps the binaries it would have replaced. With
+  `ENABLE_SECURE_BOOT` on, UEFI clients get iPXE's signed binaries instead, and the
+  UEFI builds only stand in while those are missing; BIOS clients still get the build.
+- `ENABLE_SECURE_BOOT` (on) — let UEFI clients PXE boot with Secure Boot on. UEFI
+  clients (x86_64 and ARM64) get iPXE's shim, which Microsoft signs (with both the 2011
+  and the 2023 UEFI CA), and the shim loads iPXE's own `snponly.efi`, signed by the iPXE
+  Secure Boot CA, from the same directory (`/srv/tftp/x86_64-sb/`, `/srv/tftp/arm64-sb/`).
+  Both are pinned sha256 downloads from iPXE's releases (the v2.0.0 tarball, kept in
+  `/var/cache/lan-ipxe/secureboot`, and shim `ipxe-16.1`); a failed or changed download
+  keeps what is installed, and until both files of an architecture are in place its
+  clients get the unsigned iPXE. These binaries work with Secure Boot off as well, and
+  DHCP can't tell the two apart, so every UEFI client gets them. Secure Boot rules out
+  custom builds, so they reach the menu through `autoexec.ipxe` (and the proxy DHCP's
+  answer to iPXE) rather than an embedded script. In the menu, each Linux entry names
+  its distribution's signed shim, and iPXE's `shim` command boots the kernel through it
+  when Secure Boot is on; when it is off, iPXE boots the kernel directly and downloads
+  no shim. Clonezilla and Debian use Debian's shim from the mirror's installer files;
+  Fedora and Rocky use the shim in their `BaseOS`/`Server` trees; Ubuntu's comes out of
+  the same ISO as its kernel. Limits with Secure Boot on:
+  - Arch Linux and netboot.xyz are not signed: turn Secure Boot off in the client's
+    firmware to boot them.
+  - Every shim is signed through Microsoft's third-party UEFI CA, which some PCs ship
+    with turned off (a firmware option, sometimes "Allow Microsoft 3rd-party UEFI CA").
+  - Ubuntu's shim carries only the 2011 Microsoft signature (26.04.1 on both
+    architectures, and every Ubuntu series as of December 2026; Ubuntu plans
+    2023-signed shims, and the menu takes whichever shim the ISO carries), and Fedora's
+    ARM64 shim only the 2023 one, so they don't boot on firmware that trusts only the
+    other CA.
+  - Secure Boot checks iPXE and each kernel. The menu, the initrds, the kernel
+    command lines and the live systems' ISOs (their root filesystems) still come over
+    plain TFTP and HTTP unchecked.
 
 Every run also publishes `autoexec.ipxe` next to the menu, with the same chain script.
-A UEFI iPXE downloads it from the TFTP server it was loaded from before it looks at the
-DHCP filename, so even the stock binaries go straight to the menu. The chain script
+A UEFI iPXE downloads it from the TFTP server it was loaded from (its own directory,
+then the root) before it looks at the DHCP filename, so even the stock and the signed
+binaries go straight to the menu. The chain script
 tries three times to get an address and load the menu. Then it exits, and the firmware
 moves on to its next boot option (normally the local disk).
 
@@ -937,7 +991,9 @@ them):
 1. One-time: point DHCP at the TFTP server (`ipxe.efi` for UEFI, `undionly.kpxe` for
    BIOS); set `ENABLE_TFTP_BOOTSTRAP=true` for the first run to fetch the binaries. If
    the router can hand out only one boot file (a UniFi gateway), use
-   `ENABLE_PROXY_DHCP` instead and turn the router's Network Boot off.
+   `ENABLE_PROXY_DHCP` instead and turn the router's Network Boot off. For Secure Boot
+   clients, keep `ENABLE_SECURE_BOOT` on (it needs the proxy DHCP or a DHCP server that
+   names `x86_64-sb/snponly-shimx64.efi` and `arm64-sb/snponly-shimaa64.efi`).
 2. Periodically (cron or manual): `./update-pxe-images.sh` on the server to refresh
    distro versions and regenerate the menu.
 3. Optional: `sudo ./build_archiso.sh` to rebuild the custom Arch image; enable
@@ -951,8 +1007,8 @@ them):
 
 - `update-pxe-images.sh` writes to the live server paths and needs root; pass
   `--test` (or `DRY_RUN=true`) to generate into `./pxe_test/` instead. It publishes
-  `default.ipxe` atomically and keeps a `.bak` of the previous menu. Set
-  `GITHUB_TOKEN` to avoid the 60-req/hr unauthenticated GitHub API rate limit.
+  `default.ipxe` atomically and keeps a `.bak` of the previous menu. Besides curl it
+  needs `python3` (the live-ISO reader).
 - CI discovers every Bash and PowerShell/data file instead of relying on a hand-kept
   list. It runs actionlint on workflows, Bash syntax + ShellCheck, PowerShell parsing +
   PSScriptAnalyzer with a no-growth warning baseline, imports every `.psd1`, and

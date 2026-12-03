@@ -25,6 +25,7 @@ ENABLE_CUSTOM_ARCHISO="false"    # Set to "true" to enable Custom Archiso Menu
 ENABLE_WIN11_PXE="false"         # Set to "true" to enable Windows 11 iSCSI Boot
 ENABLE_PROXY_DHCP="true"         # Answer PXE from this server (proxy DHCP, below); "false" removes it
 ENABLE_IPXE_BUILD="true"         # Build iPXE with an embedded menu chain (below)
+ENABLE_SECURE_BOOT="true"        # UEFI clients get iPXE's signed binaries, so Secure Boot can stay on (below)
 
 # The TFTP server's address (the host part of PXE_SERVER) and the HTTP port the
 # menu's files are served on.
@@ -50,7 +51,9 @@ PROXY_DHCP_UNIT="/etc/systemd/system/lan-ipxe-proxydhcp.service"
 # goes straight to default.ipxe whatever the DHCP filename says. It replaces
 # ipxe.efi and undionly.kpxe on an x86_64 host, and ipxe-arm64.efi on an ARM64
 # host or, on x86_64, when the IPXE_ARM64_CROSS cross compiler is installed
-# (Arch: aarch64-linux-gnu-gcc; Fedora: gcc-aarch64-linux-gnu).
+# (Arch: aarch64-linux-gnu-gcc; Fedora: gcc-aarch64-linux-gnu). With
+# ENABLE_SECURE_BOOT, UEFI clients get iPXE's signed binaries instead, and the
+# UEFI builds only stand in while those are missing.
 # Needs git, make, gcc, perl and the liblzma headers (xz-devel / xz).
 IPXE_GIT_URL="https://github.com/ipxe/ipxe.git"
 IPXE_GIT_TAG="v2.0.0"
@@ -58,9 +61,36 @@ IPXE_GIT_COMMIT="12798ec29aa8a64d8675c4378b99f5fe28447afb"
 IPXE_BUILD_DIR="/var/cache/lan-ipxe/ipxe"
 IPXE_ARM64_CROSS="aarch64-linux-gnu-"
 
+# UEFI Secure Boot. With ENABLE_SECURE_BOOT, UEFI clients (x86_64 and ARM64) get
+# iPXE's shim, which Microsoft signs, and the shim loads iPXE's own signed
+# snponly.efi from the same directory. Secure Boot rules out custom builds, so
+# these clients reach the menu through autoexec.ipxe rather than an embedded
+# script; BIOS clients keep the embedded build, and UEFI clients fall back to it
+# until the signed files are in place. Both files are pinned (sha256) downloads
+# from iPXE's releases. The menu's Debian, Clonezilla, Ubuntu, Fedora and Rocky
+# entries boot through their distribution's signed shim (iPXE's shim command
+# skips it when Secure Boot is off). Arch Linux and netboot.xyz are not signed:
+# turn Secure Boot off in a client's firmware to boot those.
+IPXE_SB_BUNDLE_URL="https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.gz"
+IPXE_SB_BUNDLE_SHA256="01a526d4cc791fc30362259c609d6c506cc64a7bdff51b9a5eb788354e17eee1"
+# iPXE's shim 16.1, signed with both the 2011 and the 2023 Microsoft UEFI CA.
+IPXE_SB_SHIM_BASE="https://github.com/ipxe/shim/releases/download/ipxe-16.1"
+IPXE_SB_SHIM_X64_SHA256="5eecca2780bd49c900565e124516a1bd666ec5e012825f34991b6ba1ef2fa6cf"
+IPXE_SB_SHIM_AA64_SHA256="31c6d8ef9ed24dc810dd7b951cf86b2e9036a02dea8a32548c0e1c0ae4d6f1c9"
+IPXE_SB_CACHE_DIR="/var/cache/lan-ipxe/secureboot"
+
 PURDUE_MIRROR="https://plug-mirror.rcac.purdue.edu"
 FEDORA_MIRROR_BASE="https://plug-mirror.rcac.purdue.edu/fedora/fedora/linux/releases"
 NETBOOT_XYZ_URL="https://boot.netboot.xyz"
+# Debian's signed shim (installer netboot copy). It also boots Clonezilla, whose
+# kernel Debian signs.
+DEBIAN_SHIM_BASE="${PURDUE_MIRROR}/debian/dists/stable/main"
+# Live media. The Debian and Ubuntu entries boot the official live ISOs with the
+# kernel and initrd from inside each ISO (Ubuntu's signed shim too), read with
+# HTTP range requests and kept in PXE_HTTP_DIR/live/. Ubuntu's ARM64 desktop ISO
+# is only on Canonical's cdimage server. Debian publishes no ARM64 live ISO, so
+# the menu has no Debian ARM64 entry.
+UBUNTU_CDIMAGE_BASE="https://cdimage.ubuntu.com/ubuntu/releases"
 
 # Clonezilla is pinned (its debian-squash assets have been restructured before, so
 # auto-detection is risky). Single source of truth — update by hand when needed.
@@ -86,6 +116,7 @@ if [ "$DRY_RUN" = "true" ]; then
     TFTP_DIR="./pxe_test/tftp"
     SYSTEM_ROOT="./pxe_test/root"
     IPXE_BUILD_DIR="./pxe_test/ipxe-build"
+    IPXE_SB_CACHE_DIR="./pxe_test/secureboot"
     mkdir -p "$PXE_HTTP_DIR" "$TFTP_DIR"
     echo "TEST MODE: generating into ./pxe_test (no production paths touched)."
 elif [ ! -w "$PXE_HTTP_DIR" ] || [ ! -w "$TFTP_DIR" ]; then
@@ -183,6 +214,228 @@ exit 1
 EOF
 }
 
+# sb_boot_dir <x86_64|arm64>: the TFTP directory of iPXE's signed shim and
+# snponly.efi for that UEFI architecture, and the shim's file name. The shim
+# loads the file named like itself without "-shim<arch>" (snponly.efi).
+sb_boot_dir() {
+    case "$1" in
+        x86_64) echo "x86_64-sb snponly-shimx64.efi" ;;
+        arm64)  echo "arm64-sb snponly-shimaa64.efi" ;;
+        *) return 1 ;;
+    esac
+}
+
+# uefi_boot_file <x86_64|arm64>: what the proxy DHCP hands that UEFI client:
+# iPXE's signed shim with ENABLE_SECURE_BOOT once it and snponly.efi are in
+# TFTP_DIR, otherwise the unsigned iPXE (the embedded build, or the stock binary).
+uefi_boot_file() {
+    local layout dir shim
+    layout=$(sb_boot_dir "$1") || return 1
+    read -r dir shim <<<"$layout"
+    if [ "$ENABLE_SECURE_BOOT" = true ] && [ -s "$TFTP_DIR/$dir/$shim" ] && [ -s "$TFTP_DIR/$dir/snponly.efi" ]; then
+        echo "$dir/$shim"
+    elif [ "$1" = arm64 ]; then
+        echo "ipxe-arm64.efi"
+    else
+        echo "ipxe.efi"
+    fi
+}
+
+# debian_shim_url: Debian's signed x86_64 shim on the mirror (the menu has no
+# Debian-signed ARM64 kernel: Debian publishes no ARM64 live ISO).
+debian_shim_url() {
+    echo "${DEBIAN_SHIM_BASE}/installer-amd64/current/images/netboot/debian-installer/amd64/bootnetx64.efi"
+}
+
+# kernel_image_arch: x86_64 or arm64 for the Linux kernel image on stdin (its
+# first 4 KiB suffice), or nothing: an x86 bzImage has "HdrS" at 0x202, an
+# ARM64 EFI kernel is a PE image for machine 0xaa64.
+kernel_image_arch() {
+    local hex pe
+    hex=$(head -c 4096 | od -A n -t x1 -v | tr -d ' \n')
+    if [ "${hex:1028:8}" = 48647253 ]; then
+        echo x86_64
+    elif [ "${hex:0:4}" = 4d5a ] && [ "${#hex}" -ge 128 ]; then
+        pe=$(( 16#${hex:126:2}${hex:124:2}${hex:122:2}${hex:120:2} ))
+        if [ $(( pe * 2 + 12 )) -le "${#hex}" ] && [ "${hex:$((pe * 2)):8}" = 50450000 ] \
+            && [ "${hex:$((pe * 2 + 10)):2}${hex:$((pe * 2 + 8)):2}" = aa64 ]; then
+            echo arm64
+        fi
+    fi
+    return 0
+}
+
+# iso_extract <iso-url> <directory> <path-in-iso>...: copies those files out of
+# an ISO9660 image (https://, http:// or file://) into the directory, named as
+# in the image, reading only the volume descriptor, the directories on each
+# path and the files themselves through range requests: a live ISO's kernel and
+# initrd cost about 160 MB of a 2-6 GB image. Prints "current" when the
+# directory already holds them from the same image (volume id, creation time
+# and size match), "extracted" after copying; fails with a message otherwise.
+iso_extract() {
+    python3 -I - "$@" <<'PY'
+import os, struct, sys, urllib.request
+
+url, dest, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
+S = 2048
+
+def stream(off, n):
+    if url.startswith('file://'):
+        f = open(url[7:], 'rb')
+        f.seek(off)
+        return f
+    req = urllib.request.Request(url, headers={'Range': 'bytes=%d-%d' % (off, off + n - 1)})
+    r = urllib.request.urlopen(req, timeout=60)
+    if r.status != 206:
+        r.close()
+        sys.exit('%s: the server does not support range requests' % url)
+    return r
+
+def read(off, n):
+    with stream(off, n) as f:
+        data = f.read(n)
+    if len(data) != n:
+        sys.exit('%s: short read' % url)
+    return data
+
+def entries(lba, size):
+    data, i = read(lba * S, size), 0
+    while i < len(data):
+        n = data[i]
+        if n == 0:
+            i = (i // S + 1) * S
+            continue
+        rec, i = data[i:i + n], i + n
+        raw = rec[33:33 + rec[32]]
+        if raw in (b'\0', b'\1'):
+            continue
+        names = {raw.decode('latin-1').split(';')[0].rstrip('.').lower()}
+        j = 33 + len(raw) + (1 - len(raw) % 2)
+        while j + 4 <= len(rec) and rec[j + 2] >= 4:
+            if rec[j:j + 2] == b'NM':
+                names.add(rec[j + 5:j + rec[j + 2]].decode('utf-8', 'replace').lower())
+            j += rec[j + 2]
+        yield names, struct.unpack_from('<I', rec, 2)[0], struct.unpack_from('<I', rec, 10)[0], rec[25]
+
+def locate(path):
+    lba, size = struct.unpack_from('<I', pvd, 158)[0], struct.unpack_from('<I', pvd, 166)[0]
+    parts = [x for x in path.split('/') if x]
+    for k, part in enumerate(parts):
+        last = k == len(parts) - 1
+        for names, ext, ln, flags in entries(lba, size):
+            if part.lower() in names and bool(flags & 2) != last:
+                if flags & 0x80:
+                    sys.exit('%s: %s spans several extents' % (url, path))
+                lba, size = ext, ln
+                break
+        else:
+            sys.exit('%s: %s is not in the image' % (url, path))
+    return lba, size
+
+try:
+    pvd = read(16 * S, S)
+    if pvd[:6] != b'\x01CD001':
+        sys.exit('%s: not an ISO9660 image' % url)
+    stamp = '%s|%s|%d' % (pvd[40:72].decode('latin-1').strip(), pvd[813:829].decode('latin-1'),
+                          struct.unpack_from('<I', pvd, 80)[0])
+    stamp_file = os.path.join(dest, '.iso-stamp')
+    targets = [(x, os.path.join(dest, x.rstrip('/').rsplit('/', 1)[-1])) for x in paths]
+    try:
+        with open(stamp_file) as f:
+            same = f.read().strip() == stamp
+    except OSError:
+        same = False
+    if same and all(os.path.isfile(t) and os.path.getsize(t) > 0 for _, t in targets):
+        print('current')
+        sys.exit(0)
+    os.makedirs(dest, exist_ok=True)
+    if os.path.exists(stamp_file):
+        os.remove(stamp_file)
+    for path, target in targets:
+        lba, size = locate(path)
+        got = 0
+        with stream(lba * S, size) as f, open(target + '.part', 'wb') as out:
+            while got < size:
+                chunk = f.read(min(1 << 20, size - got))
+                if not chunk:
+                    break
+                out.write(chunk)
+                got += len(chunk)
+        if got != size:
+            os.remove(target + '.part')
+            sys.exit('%s: %s: short read' % (url, path))
+        os.chmod(target + '.part', 0o644)
+        os.replace(target + '.part', target)
+    with open(stamp_file, 'w') as f:
+        f.write(stamp + '\n')
+    print('extracted')
+except (OSError, ValueError, struct.error) as e:
+    sys.exit('%s: %s' % (url, e))
+PY
+}
+
+# live_files <iso-url> <cache-name> <arch> <path-in-iso>...: keeps those files
+# of a live ISO (the kernel first) in PXE_HTTP_DIR/live/<cache-name>/ and sets
+# LIVE_BASE to their URL on this server. Fails, so the entry is left out, when
+# the ISO can't be read or its kernel isn't for <arch> (x86_64 or arm64).
+live_files() {
+    local url=$1 name=$2 arch=$3 dir status
+    shift 3
+    dir="$PXE_HTTP_DIR/live/$name"
+    LIVE_BASE=""
+    if ! status=$(iso_extract "$url" "$dir" "$@" 2>&1); then
+        echo "  [WARNING] could not read ${url##*/}: ${status##*$'\n'}"
+        return 1
+    fi
+    if [ "$(kernel_image_arch <"$dir/${1##*/}")" != "$arch" ]; then
+        echo "  [WARNING] $1 in ${url##*/} is not an $arch kernel; leaving it out."
+        return 1
+    fi
+    [ "$status" = extracted ] && echo "  $name: copied $(printf '%s ' "${@##*/}")out of ${url##*/}"
+    LIVE_BASE="http://${PXE_SERVER}/pxe/live/$name"
+}
+
+# Kernel arguments for the live entries. Both live systems download the whole ISO
+# into the initramfs root, which the kernel caps at half the RAM when it is a
+# tmpfs; naming a root (root=/dev/ram0, as Ubuntu's netboot guide does) makes it
+# an uncapped ramfs, so a client needs about the ISO's size in RAM plus room to
+# run, not twice it. cloud-config-url=/dev/null stops Ubuntu's cloud-init from
+# taking url= as its own seed and downloading the ISO a second time.
+# The live system downloads the ISO itself with busybox wget, which checks no
+# server certificate (Debian's busybox says so; Ubuntu's hands https to
+# "openssl s_client", which carries on after a failed check), so live_iso_url
+# gives it plain http, as Ubuntu's guide does, rather than a TLS connection that
+# authenticates nothing and can fail on a cipher mismatch.
+LIVE_ARGS_DEBIAN="boot=live root=/dev/ram0"
+LIVE_ARGS_UBUNTU="boot=casper netboot=url root=/dev/ram0 ramdisk_size=1500000 cloud-config-url=/dev/null ip=dhcp"
+
+# live_iso_url <url>: the address a live system downloads its ISO from (http).
+live_iso_url() { echo "http://${1#*://}"; }
+
+# emit_live_entry <label> <base-url> <kernel> <initrd> <kernel arguments> [<shim-url>]:
+# the menu stanza that boots a kernel and initrd kept by live_files, through the
+# distribution's shim when one is given (iPXE skips it with Secure Boot off).
+emit_live_entry() {
+    printf '\n:%s\nkernel %s/%s\ninitrd %s/%s\nimgargs %s initrd=%s %s\n' "$1" "$2" "$3" "$2" "$4" "$3" "$4" "$5"
+    [ -z "${6:-}" ] || printf 'shim %s\n' "$6"
+    printf 'boot || shell\n'
+}
+
+# prune_live_files <menu>: removes the live files the menu no longer names.
+prune_live_files() {
+    local d
+    [ -n "$PXE_HTTP_DIR" ] && [ -d "$PXE_HTTP_DIR/live" ] || return 0
+    for d in "$PXE_HTTP_DIR"/live/*/; do
+        [ -d "$d" ] || continue
+        d=${d%/}
+        if ! grep -Fq "/pxe/live/${d##*/}/" "$1"; then
+            rm -rf -- "$d"
+            echo "  removed live/${d##*/} (no longer in the menu)"
+        fi
+    done
+    return 0
+}
+
 # pxe_interface: the interface that holds PXE_TFTP_IP, if any.
 pxe_interface() {
     ip -o -4 addr show 2>/dev/null | awk -v ip="$PXE_TFTP_IP" '{split($4, a, "/"); if (a[1] == ip) { print $2; exit }}'
@@ -194,7 +447,9 @@ pxe_interface() {
 # because a later match overrides an earlier one (ipxe.org/appnote/proxydhcp).
 # dnsmasq sets the PXE discovery control (option 43, suboption 6) itself.
 render_proxy_dhcp_conf() {
-    local network=${PXE_LAN_CIDR%/*} prefix=${PXE_LAN_CIDR#*/}
+    local network=${PXE_LAN_CIDR%/*} prefix=${PXE_LAN_CIDR#*/} x64 arm64
+    x64=$(uefi_boot_file x86_64)
+    arm64=$(uefi_boot_file arm64)
     cat <<EOF
 # Generated by update-pxe-images.sh (ENABLE_PROXY_DHCP). Proxy DHCP only: the
 # router hands out addresses; this answers the PXE part. No DNS, no TFTP and no
@@ -213,10 +468,10 @@ dhcp-no-override
 dhcp-userclass=set:ipxe,iPXE
 dhcp-match=set:ipxe,175
 pxe-service=tag:!ipxe,X86PC,iPXE,undionly.kpxe,${PXE_TFTP_IP}
-pxe-service=tag:!ipxe,BC_EFI,iPXE,ipxe.efi,${PXE_TFTP_IP}
-pxe-service=tag:!ipxe,X86-64_EFI,iPXE,ipxe.efi,${PXE_TFTP_IP}
+pxe-service=tag:!ipxe,BC_EFI,iPXE,${x64},${PXE_TFTP_IP}
+pxe-service=tag:!ipxe,X86-64_EFI,iPXE,${x64},${PXE_TFTP_IP}
 # 11: ARM64 UEFI (numeric, so older dnsmasq without the ARM64_EFI name accepts it)
-pxe-service=tag:!ipxe,11,iPXE,ipxe-arm64.efi,${PXE_TFTP_IP}
+pxe-service=tag:!ipxe,11,iPXE,${arm64},${PXE_TFTP_IP}
 dhcp-boot=tag:ipxe,default.ipxe,,${PXE_TFTP_IP}
 EOF
 }
@@ -509,29 +764,69 @@ install_ipxe_binary() {
     echo "  $(basename "$2"): installed (embedded chain to tftp://${PXE_TFTP_IP}/default.ipxe)"
 }
 
-# Resolve the latest tag in a netboot.xyz repo whose name starts with $prefix-.
-# Used to find the current kernel/initrd assets for live boot.
-# Note: as of 2026-04, kernel/initrd for Debian live moved out of debian-squash
-# (which now ships only filesystem.squashfs) and into debian-core-${MAJOR}.
-# Ubuntu still ships vmlinuz/initrd inside ubuntu-squash.
-get_netbootxyz_tag() {
-    local repo=$1     # ubuntu-squash, debian-core-13, etc.
-    local prefix=$2   # e.g. 13.4.0 or 26.04
-    # Unauthenticated GitHub allows 60 req/hr per IP; a 403/429 returns no tag and
-    # would otherwise look identical to "release missing", silently dropping the
-    # distro from the menu. Detect it explicitly (and honor GITHUB_TOKEN if set).
-    local auth=()
-    [ -n "$GITHUB_TOKEN" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-    local resp code body
-    resp=$(curl -sL --max-time 15 --connect-timeout 5 -w $'\n%{http_code}' "${auth[@]}" \
-        "https://api.github.com/repos/netbootxyz/${repo}/releases?per_page=100" 2>/dev/null)
-    code="${resp##*$'\n'}"
-    body="${resp%$'\n'*}"
-    if [ "$code" = "403" ] || [ "$code" = "429" ]; then
-        echo "  [WARNING] GitHub API rate-limited (HTTP $code) for ${repo}; set GITHUB_TOKEN to raise the limit." >&2
-        return 0
+# sha256_is <file> <sha256>: whether the file exists with that content.
+sha256_is() {
+    [ -f "$1" ] && [ "$(sha256sum "$1" | cut -d' ' -f1)" = "$2" ]
+}
+
+# fetch_pinned <url> <destination> <sha256>: downloads, checks the sha256 and
+# moves the file into place; on any failure the existing file stays.
+fetch_pinned() {
+    local tmp
+    tmp=$(mktemp "${2}.XXXXXX") || return 1
+    if ! curl -fsSL --max-time 300 --connect-timeout 10 -o "$tmp" "$1"; then
+        echo "  [ERROR] download failed: $1"
+        rm -f "$tmp"; return 1
     fi
-    printf '%s' "$body" | grep -oP '"tag_name":\s*"\K[^"]+' | grep "^${prefix}-" | head -n 1
+    if ! sha256_is "$tmp" "$3"; then
+        echo "  [ERROR] $1 does not match its pinned sha256; not installing it."
+        rm -f "$tmp"; return 1
+    fi
+    chmod 644 "$tmp" && mv -f "$tmp" "$2"
+}
+
+# install_secure_boot_ipxe: puts iPXE's signed shim and snponly.efi for x86_64
+# and ARM64 UEFI clients in TFTP_DIR/<arch>-sb/. snponly.efi comes out of the
+# pinned release tarball (kept in IPXE_SB_CACHE_DIR), the shim is pinned on its
+# own; a failed download keeps whatever is installed.
+install_secure_boot_ipxe() {
+    local bundle=${IPXE_SB_CACHE_DIR}/ipxeboot.tar.gz arch dir shim sum tmp have_bundle=""
+    echo "Secure Boot: iPXE's signed shim and snponly.efi for UEFI clients..."
+    mkdir -p "$IPXE_SB_CACHE_DIR"
+    if sha256_is "$bundle" "$IPXE_SB_BUNDLE_SHA256" \
+        || fetch_pinned "$IPXE_SB_BUNDLE_URL" "$bundle" "$IPXE_SB_BUNDLE_SHA256"; then
+        have_bundle=1
+    fi
+    for arch in x86_64 arm64; do
+        read -r dir shim <<<"$(sb_boot_dir "$arch")"
+        mkdir -p "$TFTP_DIR/$dir"
+        if [ -n "$have_bundle" ]; then
+            tmp=$(mktemp "$TFTP_DIR/$dir/.snponly.efi.XXXXXX")
+            if tar -xzf "$bundle" -O "ipxeboot/$dir/snponly.efi" >"$tmp" 2>/dev/null && file "$tmp" | grep -q 'PE32+'; then
+                if cmp -s "$tmp" "$TFTP_DIR/$dir/snponly.efi"; then
+                    rm -f "$tmp"
+                    echo "  $dir/snponly.efi: current"
+                else
+                    chmod 644 "$tmp" && mv -f "$tmp" "$TFTP_DIR/$dir/snponly.efi"
+                    echo "  $dir/snponly.efi: installed (iPXE ${IPXE_GIT_TAG}, signed by the iPXE Secure Boot CA)"
+                fi
+            else
+                rm -f "$tmp"
+                echo "  [ERROR] $dir/snponly.efi is missing from ${IPXE_SB_BUNDLE_URL}."
+            fi
+        fi
+        sum=$IPXE_SB_SHIM_X64_SHA256
+        [ "$arch" = arm64 ] && sum=$IPXE_SB_SHIM_AA64_SHA256
+        if sha256_is "$TFTP_DIR/$dir/$shim" "$sum"; then
+            echo "  $dir/$shim: current"
+        elif fetch_pinned "${IPXE_SB_SHIM_BASE}/ipxe-${shim#snponly-}" "$TFTP_DIR/$dir/$shim" "$sum"; then
+            echo "  $dir/$shim: installed (iPXE shim, signed by Microsoft)"
+        fi
+        if [ "$(uefi_boot_file "$arch")" != "$dir/$shim" ]; then
+            echo "  [WARNING] $arch UEFI clients keep the unsigned iPXE until the files above are in place;"
+            echo "            with Secure Boot on, their firmware refuses it."
+        fi
+    done
 }
 
 # --- Debian ---
@@ -661,7 +956,7 @@ get_arch_release() {
     echo ""
 }
 
-# --- Ubuntu LTS (x86_64 only — desktop ISO ships GNOME) ---
+# --- Ubuntu LTS (desktop ISO, GNOME; ARM64 from cdimage.ubuntu.com) ---
 # LTS = even-numbered year, .04 release. We pick the highest YY.04 with an even YY.
 get_ubuntu_lts_version() {
     local versions
@@ -678,11 +973,14 @@ get_ubuntu_lts_version() {
     done
     echo ""
 }
+# get_ubuntu_iso <version> <amd64|arm64> <listing-url>: the newest point
+# release's desktop ISO name in that directory (ubuntu-26.04.1-desktop-amd64.iso).
 get_ubuntu_iso() {
-    local ver=$1
-    # Matches both ubuntu-26.04-desktop-amd64.iso and ubuntu-24.04.3-desktop-amd64.iso
-    curl -sL --max-time 20 --connect-timeout 5 "${PURDUE_MIRROR}/ubuntu-releases/${ver}/" | \
-        grep -oP "ubuntu-${ver}(\.\d+)?-desktop-amd64\.iso" | head -n 1
+    local ver=$1 arch=$2 rel
+    rel=$(curl -sL --max-time 20 --connect-timeout 5 "$3/" | \
+        grep -oP "ubuntu-\K${ver//./\\.}(\.\d+)?(?=-desktop-${arch}\.iso)" | sort -uV | tail -n 1)
+    [ -n "$rel" ] && echo "ubuntu-${rel}-desktop-${arch}.iso"
+    return 0
 }
 
 # ==========================================
@@ -720,7 +1018,14 @@ if [ "$ENABLE_IPXE_BUILD" = "true" ]; then
 fi
 
 # ==========================================
-# 1c. autoexec.ipxe
+# 1c. Secure Boot iPXE for UEFI clients
+# ==========================================
+if [ "$ENABLE_SECURE_BOOT" = "true" ]; then
+    install_secure_boot_ipxe
+fi
+
+# ==========================================
+# 1d. autoexec.ipxe
 # ==========================================
 # iPXE looks for autoexec.ipxe next to itself before trusting DHCP; a build or
 # firmware that finds it here goes straight to the menu instead of looping.
@@ -736,7 +1041,7 @@ else
 fi
 
 # ==========================================
-# 1d. Proxy DHCP (Optional)
+# 1e. Proxy DHCP (Optional)
 # ==========================================
 if [ "$ENABLE_PROXY_DHCP" = "true" ]; then
     setup_proxy_dhcp
@@ -802,18 +1107,25 @@ SKIP_UBUNTU_X86="false"
 SKIP_ARCH_X86="false"
 
 DEBIAN_VER_X86=$(get_debian_version "amd64")
+DEBIAN_FLAVORS_X86=()
+declare -A DEBIAN_LIVE_X86=()
 if [ -n "$DEBIAN_VER_X86" ]; then
-    DEBIAN_CORE_REPO_X86="debian-core-${DEBIAN_VER_X86%%.*}"
-    DEBIAN_TAG_X86=$(get_netbootxyz_tag "$DEBIAN_CORE_REPO_X86" "$DEBIAN_VER_X86")
-    if [ -z "$DEBIAN_TAG_X86" ]; then
-        echo "  [WARNING] No netboot.xyz ${DEBIAN_CORE_REPO_X86} tag found for ${DEBIAN_VER_X86}; skipping Debian x86_64."
+    for flavor in gnome kde xfce; do
+        if live_files "${PURDUE_MIRROR}/debian-cd/current-live/amd64/iso-hybrid/debian-live-${DEBIAN_VER_X86}-amd64-${flavor}.iso" \
+            "debian-live-${DEBIAN_VER_X86}-amd64-${flavor}" x86_64 live/vmlinuz live/initrd.img; then
+            DEBIAN_FLAVORS_X86+=("$flavor")
+            DEBIAN_LIVE_X86[$flavor]=$LIVE_BASE
+        fi
+    done
+    if [ "${#DEBIAN_FLAVORS_X86[@]}" -eq 0 ]; then
+        echo "  [WARNING] No Debian ${DEBIAN_VER_X86} live ISO could be read; skipping Debian x86_64."
         SKIP_DEBIAN_X86="true"
     fi
 else
     echo "  [WARNING] Debian version scrape failed; skipping Debian x86_64."
     SKIP_DEBIAN_X86="true"
 fi
-echo "  Debian (x86_64):  ${DEBIAN_VER_X86:-?} (repo: ${DEBIAN_CORE_REPO_X86:-?}, tag: ${DEBIAN_TAG_X86:-none})"
+echo "  Debian (x86_64):  ${DEBIAN_VER_X86:-?} (${DEBIAN_FLAVORS_X86[*]:-none})"
 
 FEDORA_VER_X86=$(get_fedora_version "x86_64")
 if [ -n "$FEDORA_VER_X86" ]; then
@@ -858,33 +1170,38 @@ echo "  Arch Linux:       ${ARCH_RELEASE:-?} (${ARCH_MIRROR_BASE}/${ARCH_RELEASE
 
 UBUNTU_VER_X86=$(get_ubuntu_lts_version)
 if [ -n "$UBUNTU_VER_X86" ]; then
-    UBUNTU_ISO_X86=$(get_ubuntu_iso "$UBUNTU_VER_X86")
-    UBUNTU_TAG_X86=$(get_netbootxyz_tag "ubuntu-squash" "$UBUNTU_VER_X86")
-    if [ -z "$UBUNTU_ISO_X86" ] || [ -z "$UBUNTU_TAG_X86" ]; then
-        echo "  [WARNING] Ubuntu ${UBUNTU_VER_X86} missing ISO (${UBUNTU_ISO_X86:-none}) or netboot.xyz tag (${UBUNTU_TAG_X86:-none}); skipping."
+    UBUNTU_ISO_X86=$(get_ubuntu_iso "$UBUNTU_VER_X86" amd64 "${PURDUE_MIRROR}/ubuntu-releases/${UBUNTU_VER_X86}")
+    if [ -z "$UBUNTU_ISO_X86" ] || ! live_files "${PURDUE_MIRROR}/ubuntu-releases/${UBUNTU_VER_X86}/${UBUNTU_ISO_X86}" \
+            "${UBUNTU_ISO_X86%.iso}" x86_64 casper/vmlinuz casper/initrd EFI/boot/bootx64.efi; then
+        echo "  [WARNING] No readable Ubuntu ${UBUNTU_VER_X86} desktop ISO (${UBUNTU_ISO_X86:-none}); skipping Ubuntu x86_64."
         SKIP_UBUNTU_X86="true"
     fi
+    UBUNTU_LIVE_X86=$LIVE_BASE
 else
     echo "  [WARNING] No Ubuntu LTS found on mirror; skipping Ubuntu."
     SKIP_UBUNTU_X86="true"
 fi
-echo "  Ubuntu LTS:       ${UBUNTU_VER_X86:-?} (tag: ${UBUNTU_TAG_X86:-none}, ISO: ${UBUNTU_ISO_X86:-none})"
+UBUNTU_REL_X86=${UBUNTU_ISO_X86#ubuntu-}
+UBUNTU_REL_X86=${UBUNTU_REL_X86%%-*}
+echo "  Ubuntu LTS:       ${UBUNTU_REL_X86:-?} (ISO: ${UBUNTU_ISO_X86:-none})"
 
 # ==========================================
 # 5. Version Scrape (ARM64)
 # ==========================================
 echo "Detecting ARM64 Versions..."
 
-DEBIAN_VER_ARM=$(get_debian_version "arm64")
-if [ -n "$DEBIAN_VER_ARM" ]; then
-    DEBIAN_CORE_REPO_ARM="debian-core-${DEBIAN_VER_ARM%%.*}"
-    DEBIAN_TAG_ARM=$(get_netbootxyz_tag "$DEBIAN_CORE_REPO_ARM" "$DEBIAN_VER_ARM")
-    if [ -z "$DEBIAN_TAG_ARM" ]; then
-        echo "  [WARNING] No netboot.xyz ${DEBIAN_CORE_REPO_ARM} tag for ${DEBIAN_VER_ARM} ARM64; skipping."
-        DEBIAN_VER_ARM=""
+UBUNTU_ISO_ARM=""
+UBUNTU_LIVE_ARM=""
+if [ -n "$UBUNTU_VER_X86" ]; then
+    UBUNTU_ISO_ARM=$(get_ubuntu_iso "$UBUNTU_VER_X86" arm64 "${UBUNTU_CDIMAGE_BASE}/${UBUNTU_VER_X86}/release")
+    if [ -n "$UBUNTU_ISO_ARM" ] && live_files "${UBUNTU_CDIMAGE_BASE}/${UBUNTU_VER_X86}/release/${UBUNTU_ISO_ARM}" \
+            "${UBUNTU_ISO_ARM%.iso}" arm64 casper/vmlinuz casper/initrd EFI/boot/bootaa64.efi; then
+        UBUNTU_LIVE_ARM=$LIVE_BASE
     fi
 fi
-echo "  Debian (ARM64):  ${DEBIAN_VER_ARM:-Skipped}"
+UBUNTU_REL_ARM=${UBUNTU_ISO_ARM#ubuntu-}
+UBUNTU_REL_ARM=${UBUNTU_REL_ARM%%-*}
+echo "  Ubuntu (ARM64):  $([ -n "$UBUNTU_LIVE_ARM" ] && echo "$UBUNTU_REL_ARM" || echo Skipped)"
 
 FEDORA_VER_ARM=$(get_fedora_version "aarch64")
 if [ -n "$FEDORA_VER_ARM" ]; then
@@ -924,6 +1241,9 @@ cat > "$IPXE_FILE" <<EOF
 # Date: $(date)
 # Server: ${PXE_SERVER}
 
+# Linux entries name their distribution's signed shim: with UEFI Secure Boot on,
+# iPXE boots the kernel through it; otherwise the shim line does nothing.
+
 # --- Console Config ---
 # Force resolution and background to ensure GOP/keyboard works in UEFI
 console --picture http://${PXE_SERVER}/pxe/bg.png --x 1920 --y 1080 ||
@@ -941,11 +1261,9 @@ item shell                iPXE Shell
 item --gap --             ------------------------- ARM64 Live -------------------------
 EOF
 
-# Add Debian ARM if found
-if [ -n "$DEBIAN_VER_ARM" ]; then
-    cat >> "$IPXE_FILE" <<EOF
-item debian-gnome-arm     Debian ${DEBIAN_VER_ARM} (GNOME)
-EOF
+# Add Ubuntu ARM if found
+if [ -n "$UBUNTU_LIVE_ARM" ]; then
+    echo "item ubuntu-gnome-arm      Ubuntu ${UBUNTU_REL_ARM} LTS (GNOME)" >> "$IPXE_FILE"
 fi
 
 # Add Fedora ARM if found
@@ -985,18 +1303,16 @@ if [ "$ENABLE_WIN11_PXE" = "true" ]; then
 fi
 
 if [ "$SKIP_DEBIAN_X86" = "false" ]; then
-    cat >> "$IPXE_FILE" <<EOF
-item --gap --             ------------------------- Debian Live ------------------------
-item debian-gnome         Debian ${DEBIAN_VER_X86} (GNOME)
-item debian-kde           Debian ${DEBIAN_VER_X86} (KDE)
-item debian-xfce          Debian ${DEBIAN_VER_X86} (XFCE)
-EOF
+    echo "item --gap --             ------------------------- Debian Live ------------------------" >> "$IPXE_FILE"
+    for flavor in "${DEBIAN_FLAVORS_X86[@]}"; do
+        printf 'item %-20s Debian %s (%s)\n' "debian-${flavor}" "$DEBIAN_VER_X86" "${flavor^^}" >> "$IPXE_FILE"
+    done
 fi
 
 if [ "$SKIP_UBUNTU_X86" = "false" ]; then
     cat >> "$IPXE_FILE" <<EOF
 item --gap --             ------------------------- Ubuntu LTS -------------------------
-item ubuntu-gnome         Ubuntu ${UBUNTU_VER_X86} LTS (GNOME)
+item ubuntu-gnome         Ubuntu ${UBUNTU_REL_X86} LTS (GNOME)
 EOF
 fi
 
@@ -1060,6 +1376,7 @@ set cz_version ${CLONEZILLA_TAG}
 set gh_base https://github.com/netbootxyz/debian-squash/releases/download/\${cz_version}
 kernel \${gh_base}/vmlinuz boot=live config noswap edd=on nomodeset ocs_live_run="ocs-live-general" ocs_live_extra_param="" keyboard-layouts="" ocs_live_batch="no" locales="" vga=788 nosplash noprompt fetch=\${gh_base}/filesystem.squashfs
 initrd \${gh_base}/initrd
+shim $(debian_shim_url)
 boot || shell
 EOF
 
@@ -1120,40 +1437,19 @@ EOF
 fi
 
 if [ "$SKIP_DEBIAN_X86" = "false" ]; then
-    cat >> "$IPXE_FILE" <<EOF
-
-# ==================== DEBIAN (x86_64) ====================
-:debian-gnome
-set live_iso ${PURDUE_MIRROR}/debian-cd/current-live/amd64/iso-hybrid/debian-live-${DEBIAN_VER_X86}-amd64-gnome.iso
-goto debian-boot-x86
-
-:debian-kde
-set live_iso ${PURDUE_MIRROR}/debian-cd/current-live/amd64/iso-hybrid/debian-live-${DEBIAN_VER_X86}-amd64-kde.iso
-goto debian-boot-x86
-
-:debian-xfce
-set live_iso ${PURDUE_MIRROR}/debian-cd/current-live/amd64/iso-hybrid/debian-live-${DEBIAN_VER_X86}-amd64-xfce.iso
-goto debian-boot-x86
-
-:debian-boot-x86
-kernel https://github.com/netbootxyz/${DEBIAN_CORE_REPO_X86}/releases/download/${DEBIAN_TAG_X86}/vmlinuz
-initrd https://github.com/netbootxyz/${DEBIAN_CORE_REPO_X86}/releases/download/${DEBIAN_TAG_X86}/initrd
-imgargs vmlinuz initrd=initrd boot=live fetch=\${live_iso}
-boot || shell
-EOF
+    printf '\n# ==================== DEBIAN (x86_64) ====================\n' >> "$IPXE_FILE"
+    for flavor in "${DEBIAN_FLAVORS_X86[@]}"; do
+        emit_live_entry "debian-${flavor}" "${DEBIAN_LIVE_X86[$flavor]}" vmlinuz initrd.img \
+            "${LIVE_ARGS_DEBIAN} fetch=$(live_iso_url "${PURDUE_MIRROR}/debian-cd/current-live/amd64/iso-hybrid/debian-live-${DEBIAN_VER_X86}-amd64-${flavor}.iso")" \
+            "$(debian_shim_url)" >> "$IPXE_FILE"
+    done
 fi
 
 if [ "$SKIP_UBUNTU_X86" = "false" ]; then
-    cat >> "$IPXE_FILE" <<EOF
-
-# ==================== UBUNTU LTS (x86_64) ====================
-:ubuntu-gnome
-set live_iso ${PURDUE_MIRROR}/ubuntu-releases/${UBUNTU_VER_X86}/${UBUNTU_ISO_X86}
-kernel https://github.com/netbootxyz/ubuntu-squash/releases/download/${UBUNTU_TAG_X86}/vmlinuz
-initrd https://github.com/netbootxyz/ubuntu-squash/releases/download/${UBUNTU_TAG_X86}/initrd
-imgargs vmlinuz initrd=initrd boot=casper netboot=url url=\${live_iso} ip=dhcp ---
-boot || shell
-EOF
+    printf '\n# ==================== UBUNTU LTS (x86_64) ====================\n' >> "$IPXE_FILE"
+    emit_live_entry ubuntu-gnome "$UBUNTU_LIVE_X86" vmlinuz initrd \
+        "${LIVE_ARGS_UBUNTU} url=$(live_iso_url "${PURDUE_MIRROR}/ubuntu-releases/${UBUNTU_VER_X86}/${UBUNTU_ISO_X86}") ---" \
+        "${UBUNTU_LIVE_X86}/bootx64.efi" >> "$IPXE_FILE"
 fi
 
 if [ "$SKIP_FEDORA_X86" = "false" ]; then
@@ -1175,6 +1471,7 @@ set live_url ${FEDORA_MIRROR_BASE}/${FEDORA_VER_X86}/\${flavor_dir}/x86_64/iso/\
 kernel \${mirror}/images/pxeboot/vmlinuz
 initrd \${mirror}/images/pxeboot/initrd.img
 imgargs vmlinuz initrd=initrd.img root=live:\${live_url} rd.live.image rd.live.overlay.overlayfs=1 ip=dhcp
+shim ${FEDORA_MIRROR_BASE}/${FEDORA_VER_X86}/Server/x86_64/os/EFI/BOOT/BOOTX64.EFI
 boot || shell
 EOF
 fi
@@ -1198,6 +1495,7 @@ set live_url ${PURDUE_MIRROR}/rocky/${ROCKY_VER_X86}/${ROCKY_LIVE_DIR_X86}/x86_6
 kernel \${mirror}/images/pxeboot/vmlinuz
 initrd \${mirror}/images/pxeboot/initrd.img
 imgargs vmlinuz initrd=initrd.img root=live:\${live_url} rd.live.image rd.live.overlay.overlayfs=1 ip=dhcp
+shim ${PURDUE_MIRROR}/rocky/${ROCKY_VER_X86}/BaseOS/x86_64/os/EFI/BOOT/BOOTX64.EFI
 boot || shell
 EOF
 fi
@@ -1271,17 +1569,11 @@ fi
 #                               ARM64 LABELS
 # ============================================================================
 # Only add labels if versions were found, to avoid clutter and broken links.
-# DEBIAN ARM
-if [ -n "$DEBIAN_VER_ARM" ]; then
-    cat >> "$IPXE_FILE" <<EOF
-
-:debian-gnome-arm
-set live_iso ${PURDUE_MIRROR}/debian-cd/current-live/arm64/iso-hybrid/debian-live-${DEBIAN_VER_ARM}-arm64-gnome.iso
-kernel https://github.com/netbootxyz/${DEBIAN_CORE_REPO_ARM}/releases/download/${DEBIAN_TAG_ARM}/vmlinuz
-initrd https://github.com/netbootxyz/${DEBIAN_CORE_REPO_ARM}/releases/download/${DEBIAN_TAG_ARM}/initrd
-imgargs vmlinuz initrd=initrd boot=live fetch=\${live_iso}
-boot || shell
-EOF
+# UBUNTU ARM
+if [ -n "$UBUNTU_LIVE_ARM" ]; then
+    emit_live_entry ubuntu-gnome-arm "$UBUNTU_LIVE_ARM" vmlinuz initrd \
+        "${LIVE_ARGS_UBUNTU} url=$(live_iso_url "${UBUNTU_CDIMAGE_BASE}/${UBUNTU_VER_X86}/release/${UBUNTU_ISO_ARM}") ---" \
+        "${UBUNTU_LIVE_ARM}/bootaa64.efi" >> "$IPXE_FILE"
 fi
 
 # FEDORA ARM — emit boot stanzas for the menu items added above (previously the
@@ -1298,6 +1590,7 @@ set live_url ${FEDORA_MIRROR_BASE}/${FEDORA_VER_ARM}/\${flavor_dir}/aarch64/iso/
 kernel \${mirror}/images/pxeboot/vmlinuz
 initrd \${mirror}/images/pxeboot/initrd.img
 imgargs vmlinuz initrd=initrd.img root=live:\${live_url} rd.live.image rd.live.overlay.overlayfs=1 ip=dhcp
+shim ${FEDORA_MIRROR_BASE}/${FEDORA_VER_ARM}/Server/aarch64/os/EFI/BOOT/BOOTAA64.EFI
 boot || shell
 EOF
 fi
@@ -1315,6 +1608,7 @@ set live_url ${PURDUE_MIRROR}/rocky/${ROCKY_VER_ARM}/${ROCKY_LIVE_DIR_ARM}/aarch
 kernel \${mirror}/images/pxeboot/vmlinuz
 initrd \${mirror}/images/pxeboot/initrd.img
 imgargs vmlinuz initrd=initrd.img root=live:\${live_url} rd.live.image rd.live.overlay.overlayfs=1 ip=dhcp
+shim ${PURDUE_MIRROR}/rocky/${ROCKY_VER_ARM}/BaseOS/aarch64/os/EFI/BOOT/BOOTAA64.EFI
 boot || shell
 EOF
 fi
@@ -1335,6 +1629,7 @@ mapfile -t URLS < <(grep -v '^[[:space:]]*#' "$IPXE_FILE" \
     | grep -oE 'https?://[^[:space:]"]+' \
     | grep -v "boot.netboot.xyz" \
     | grep -v -F '${' \
+    | { if [ "$DRY_RUN" = "true" ]; then grep -v -F "http://${PXE_SERVER}/"; else cat; fi; } \
     | sort -u)
 
 BROKEN=0
@@ -1363,3 +1658,4 @@ fi
 mv -f "$IPXE_FILE" "$IPXE_FINAL"
 chmod 644 "$IPXE_FINAL"
 echo "Published $IPXE_FINAL (previous menu saved as ${IPXE_FINAL}.bak)."
+prune_live_files "$IPXE_FINAL"
