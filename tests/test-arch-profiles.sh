@@ -184,6 +184,9 @@ test_check_exit_codes() (
   freon_sensors_current() { return 0; }
   rtl8159_firmware_current() { return 0; }
   rtl8159_distro_firmware() { return 1; }
+  # The default-browser check reads the host's gio and launchers (CI runners
+  # ship Chrome); covered by the workstation helper tests.
+  default_browser_status() { printf 'CURRENT default browser %s\n' "${DEFAULT_BROWSER}"; }
   RUSTUP_HOME=${TEST_ROOT}/rustup
   mkdir -p "${RUSTUP_HOME}/toolchains/${RUST_TOOLCHAIN}/lib/rustlib"
   printf 'default_toolchain = "stable-x86_64-unknown-linux-gnu"\n' >"${RUSTUP_HOME}/settings.toml"
