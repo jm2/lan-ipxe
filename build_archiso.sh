@@ -359,21 +359,30 @@ mkdir -p "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants"
 ln -sf ../configure-desktop.service "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants/configure-desktop.service"
 ln -sf /usr/lib/systemd/system/haveged.service "$PROFILE_DIR/airootfs/etc/systemd/system/multi-user.target.wants/haveged.service"
 
-# --- RTL8159 10GbE USB firmware ---
-# r8152 requests rtl_nic/rtl8159-1.fw, which linux-firmware does not ship yet;
-# without it the adapter flaps and settles at 1G. PXE boots fetch the root
+# --- Realtek USB Ethernet firmware (RTL8157, RTL8159) ---
+# r8152 requests rtl_nic/rtl8157-1.fw and rtl8159-1.fw (and, with Realtek's
+# pending QFN100 split, rtl8159-2.fw), which linux-firmware does not ship yet;
+# without them an RTL8159 flaps and settles at 1G. PXE boots fetch the root
 # from inside the initramfs, so the firmware goes into the image and, through
 # FILES below, into the initramfs. Provenance: files/usr/lib/firmware/rtl_nic/.
-RTL8159_FW_SRC="$BASE_DIR/files/usr/lib/firmware/rtl_nic/rtl8159-1.fw"
-RTL8159_FW_SHA256=b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856
-[ "$(sha256sum "$RTL8159_FW_SRC" | cut -d' ' -f1)" = "$RTL8159_FW_SHA256" ] \
-    || { echo "[-] $RTL8159_FW_SRC does not match its pinned SHA-256"; exit 1; }
-install -D -m 0644 "$RTL8159_FW_SRC" "$PROFILE_DIR/airootfs/usr/lib/firmware/rtl_nic/rtl8159-1.fw"
+RTL_USB_FW=(
+    "rtl8157-1.fw|9aa2b3faf0d1f34c54e7c6fdb0400df74728b3bb3cff0a09182a7c9eb1ae509e"
+    "rtl8159-1.fw|b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856"
+    "rtl8159-2.fw|3526d9571ffb1b4e9ce9d0c4296ed473ba21ecc56956d56c03af83056634a691"
+)
+RTL_USB_FW_FILES=()
+for entry in "${RTL_USB_FW[@]}"; do
+    fw_src="$BASE_DIR/files/usr/lib/firmware/rtl_nic/${entry%%|*}"
+    [ "$(sha256sum "$fw_src" | cut -d' ' -f1)" = "${entry#*|}" ] \
+        || { echo "[-] $fw_src does not match its pinned SHA-256"; exit 1; }
+    install -D -m 0644 "$fw_src" "$PROFILE_DIR/airootfs/usr/lib/firmware/rtl_nic/${entry%%|*}"
+    RTL_USB_FW_FILES+=("/usr/lib/firmware/rtl_nic/${entry%%|*}")
+done
 
 # --- mkinitcpio.conf (Modules/Hooks) ---
 mkdir -p "$PROFILE_DIR/airootfs/etc/mkinitcpio.conf.d"
 cat > "$PROFILE_DIR/airootfs/etc/mkinitcpio.conf.d/archiso.conf" <<EOF
-FILES=(/usr/lib/firmware/rtl_nic/rtl8159-1.fw)
+FILES=(${RTL_USB_FW_FILES[*]})
 HOOKS=(base udev microcode modconf kms memdisk archiso archiso_loop_mnt archiso_pxe_common archiso_pxe_nbd archiso_pxe_http archiso_pxe_nfs block filesystems keyboard)
 COMPRESSION="zstd"
 COMPRESSION_OPTIONS=()

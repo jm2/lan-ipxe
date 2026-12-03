@@ -303,17 +303,26 @@ with the metalink cleared (`/etc/dnf/repos.override.d/80-rcac-mirror.repo`, the 
 equivalent of `dnf config-manager setopt`), and Arch's `/etc/pacman.d/mirrorlist` lists
 only `https://plug-mirror.rcac.purdue.edu/archlinux/$repo/os/$arch`.
 
-Every Fedora and Arch workstation profile also installs `rtl8159-1.fw` for the Realtek RTL8159
-10GbE USB adapter (`0bda:815a`) to `/usr/lib/firmware/rtl_nic/`. The in-kernel `r8152` driver
-(kernel 7.2 and later) requests it, but linux-firmware doesn't ship it yet. Without it, the link
-flaps at 10G and settles at 1G. The file is vendored in `files/usr/lib/firmware/rtl_nic/`, packed
-from Realtek's GPL driver v2.22.1. Its provenance and rebuild steps are in the README there. The
-scripts check its SHA-256 before installing it and rebuild the dracut images when it changes. Once
-the distro ships its own `rtl8159-1.fw.xz`/`.zst`, they remove their copy. `build_archiso.sh` adds
-it to the Arch netboot image and its initramfs, which fetches the root over the network. The patch
-is loaded into the adapter's PHY RAM at every probe and nothing is flashed, so deleting the file
-(and rebuilding the initramfs) reverts it. Check it with `ethtool -i <iface>`
-(`firmware-version: rtl8159-1 v2.22.1 2026/06/03`) and `ethtool <iface>` (`Speed: 10000Mb/s`).
+Every Fedora and Arch workstation profile also installs the Realtek USB Ethernet firmware
+that linux-firmware doesn't ship yet to `/usr/lib/firmware/rtl_nic/`:
+
+- `rtl8157-1.fw` for the RTL8157 5GbE adapter (`0bda:8157`).
+- `rtl8159-1.fw` for the RTL8159 10GbE adapter (`0bda:815a`). Without it, the link flaps at 10G
+  and settles at 1G.
+- `rtl8159-2.fw` for the QFN100 package of the RTL8159, which Realtek's pending split of the chip
+  versions requests. Realtek's own driver loads the same patch on both packages.
+
+The in-kernel `r8152` driver (kernel 7.2 and later) requests the first two. Its other files, for
+the RTL8153 and RTL8156, already come from linux-firmware. The three files are vendored in
+`files/usr/lib/firmware/rtl_nic/` and built by `pack.py` there from Realtek's GPL driver v2.22.1.
+The README there has their provenance and rebuild steps. The scripts check each SHA-256 before
+installing and rebuild the dracut images when a file changes. Once the distro ships its own
+`.xz`/`.zst` of a file, they remove their copy of that file. `build_archiso.sh` adds all three to
+the Arch netboot image and its initramfs, which fetches the root over the network. A patch is
+loaded into the adapter's PHY RAM at every probe and nothing is flashed, so deleting a file (and
+rebuilding the initramfs) reverts it. Check an adapter with `ethtool -i <iface>`
+(`firmware-version: rtl8159-1 v2.22.1 2026/06/03`, or `rtl8157-1 ...`) and `ethtool <iface>`
+(`Speed: 10000Mb/s`, or `5000Mb/s` on an RTL8157).
 
 Every Fedora and Arch workstation profile installs `rasdaemon`, enables it, and starts it
 right away. It records the hardware errors the kernel reports: RAM errors from the memory

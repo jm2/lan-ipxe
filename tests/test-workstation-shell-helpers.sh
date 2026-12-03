@@ -298,47 +298,137 @@ test_games_folder() (
     "${REPO_ROOT}"/files/etc/dconf/db/local.d/10-shell-{fedora,arch}
 )
 
-test_rtl8159_firmware() (
+test_rtl_usb_firmware() (
   load_helpers "$1"
-  local root=${TEST_ROOT}/rtl8159-${1%.sh} vendored
-  vendored=${REPO_ROOT}/files/usr/lib/firmware/rtl_nic/rtl8159-1.fw
-  install -d "${root}/fw"
-  # The vendored blob is the pinned, verified build.
-  [[ $(sha256sum "${vendored}") == "${RTL8159_FW_SHA256} "* ]]
-  [[ $(stat -c %s "${vendored}") == 17496 ]]
-  grep -aFq 'rtl8159-1 v2.22.1 2026/06/03' "${vendored}"
-  grep -Fq "${RTL8159_FW_SHA256}" "${REPO_ROOT}/build_archiso.sh"
-  grep -Fq "${RTL8159_FW_SHA256}" "${REPO_ROOT}/files/usr/lib/firmware/rtl_nic/README.md"
+  local root=${TEST_ROOT}/rtl-usb-fw-${1%.sh} vendored=${REPO_ROOT}/files/usr/lib/firmware/rtl_nic
+  local entry name other out
+  install -d "${root}/fw" "${root}/files/usr/lib/firmware/rtl_nic"
+  # Every vendored blob is the pinned v2.22.1 build, pinned identically in
+  # both scripts, build_archiso.sh and the provenance README.
+  [[ ${RTL_USB_FW[*]%%|*} == 'rtl8157-1.fw rtl8159-1.fw rtl8159-2.fw' ]] || fail "firmware list: ${RTL_USB_FW[*]%%|*}"
+  for entry in "${RTL_USB_FW[@]}"; do
+    name=${entry%%|*}
+    [[ $(sha256sum "${vendored}/${name}") == "${entry#*|} "* ]] || fail "${name}: SHA-256"
+    grep -aFq "${name%.fw} v2.22.1 2026/06/03" "${vendored}/${name}" || fail "${name}: version string"
+    for other in setup-fedora-workstation.sh setup-arch-workstation.sh build_archiso.sh; do
+      grep -Fq "\"${entry}\"" "${REPO_ROOT}/${other}" || fail "${name} is not pinned the same in ${other}"
+    done
+    grep -Fq "${entry#*|}" "${vendored}/README.md" || fail "${name}: SHA-256 missing from the rtl_nic README"
+  done
+  # The kernel would accept each one; RTL8157 carries Realtek's ram16 patch
+  # (0x0014), and rtl8159-2.fw the same ram17 patch as rtl8159-1.fw.
+  out=$(python3 -I "${vendored}/pack.py" check "${vendored}"/*.fw) || fail 'kernel-style firmware check'
+  grep -q 'rtl8157-1.fw: ok, PHY patch version 0x0014, 9888 bytes' <<<"${out}" || fail "rtl8157-1.fw check: ${out}"
+  cmp -s <(tail -c +65 "${vendored}/rtl8159-1.fw") <(tail -c +65 "${vendored}/rtl8159-2.fw") \
+    || fail 'rtl8159-2.fw does not carry the rtl8159-1.fw patch'
 
   # shellcheck disable=SC2034 # read by the sourced helpers
+  RTL_USB_FW_DIR=${root}/fw
   FILES=${REPO_ROOT}/files
-  RTL8159_FW=${root}/fw/rtl8159-1.fw
   local log=${root}/log
   : >"${log}"
   note() { :; }
   sudo() { printf '%s\n' "$*" >>"${log}"; "$@"; }
-  put_file() { printf 'put %s\n' "${*: -1}" >>"${log}"; cp -- "${*: -2:1}" "${RTL8159_FW}"; PUT_FILE_CHANGED=1; }
+  put_file() {
+    PUT_FILE_CHANGED=0
+    cmp -s -- "${*: -2:1}" "${*: -1}" && return 0
+    cp -- "${*: -2:1}" "${*: -1}"
+    PUT_FILE_CHANGED=1
+  }
+  all_current() {
+    local e
+    for e in "${RTL_USB_FW[@]}"; do rtl_usb_fw_current "${e%%|*}" "${e#*|}" || return 1; done
+  }
 
-  # No distro copy: ours is installed and the initramfs flagged.
-  ! rtl8159_firmware_current
-  apply_rtl8159_firmware
-  (( RTL8159_FW_CHANGED == 1 ))
-  rtl8159_firmware_current
-  # A distro copy appears: ours is removed and the initramfs flagged again.
-  : >"${RTL8159_FW}.zst"
-  ! rtl8159_firmware_current
-  apply_rtl8159_firmware
-  (( RTL8159_FW_CHANGED == 1 ))
-  [[ ! -e ${RTL8159_FW} ]]
-  rtl8159_firmware_current
-  apply_rtl8159_firmware
-  (( RTL8159_FW_CHANGED == 0 ))
+  # No distro copies: all three are installed and the initramfs flagged; a
+  # re-run changes nothing.
+  ! all_current || fail 'current before install'
+  apply_rtl_usb_firmware
+  (( RTL_USB_FW_CHANGED == 1 )) && all_current || fail 'first install'
+  for entry in "${RTL_USB_FW[@]}"; do cmp -s "${vendored}/${entry%%|*}" "${root}/fw/${entry%%|*}" || fail "${entry%%|*} not installed"; done
+  apply_rtl_usb_firmware
+  (( RTL_USB_FW_CHANGED == 0 )) || fail 'unchanged re-run flagged the initramfs'
+  # The distro starts shipping one of them: only that copy of ours goes.
+  : >"${root}/fw/rtl8159-1.fw.zst"
+  ! all_current || fail 'current with a superseded copy'
+  apply_rtl_usb_firmware
+  (( RTL_USB_FW_CHANGED == 1 )) || fail 'removal did not flag the initramfs'
+  [[ ! -e ${root}/fw/rtl8159-1.fw && -f ${root}/fw/rtl8157-1.fw && -f ${root}/fw/rtl8159-2.fw ]] || fail 'wrong copy removed'
+  all_current || fail 'not current after the hand-off'
+  apply_rtl_usb_firmware
+  (( RTL_USB_FW_CHANGED == 0 )) || fail 'hand-off re-run flagged the initramfs'
   # A plain file that is not ours is never removed.
-  printf 'other\n' >"${RTL8159_FW}"
-  apply_rtl8159_firmware
-  [[ -f ${RTL8159_FW} ]]
-  (( RTL8159_FW_CHANGED == 0 ))
+  printf 'other\n' >"${root}/fw/rtl8159-1.fw"
+  apply_rtl_usb_firmware
+  [[ -f ${root}/fw/rtl8159-1.fw ]] && (( RTL_USB_FW_CHANGED == 0 )) || fail "removed a file that is not ours"
+  # A vendored blob that does not match its pin is refused before install.
+  cp "${vendored}"/*.fw "${root}/files/usr/lib/firmware/rtl_nic/"
+  printf 'x' >>"${root}/files/usr/lib/firmware/rtl_nic/rtl8157-1.fw"
+  rm -f "${root}/fw/rtl8157-1.fw"
+  # shellcheck disable=SC2034 # read by the sourced apply_rtl_usb_firmware
+  FILES=${root}/files
+  ( apply_rtl_usb_firmware ) >/dev/null 2>&1 && fail 'installed a blob that does not match its pin'
+  [[ ! -e ${root}/fw/rtl8157-1.fw ]] || fail 'the mismatched blob was installed'
 )
+
+# pack.py against a synthetic r8152.c: the file layout, the build, the
+# source comparison, and the kernel checks that reject damaged files.
+test_rtl_fw_packer() {
+  local root=${TEST_ROOT}/rtl-packer pack=${REPO_ROOT}/files/usr/lib/firmware/rtl_nic/pack.py out
+  mkdir -p "${root}"
+  cat >"${root}/r8152.c" <<'SRC'
+#define DRIVER_VERSION "v9.8.7"DRIVER_SUFFIX" (2030/01/02)"
+	} else if (tp->version == RTL_VER_16) {
+		static u8 ram16[] = {
+			0x6c, 0xe8, 0x00, 0xa0, /* comment */
+			0xff, 0xff, 0xff, 0xff};
+
+		code_ver = 0x0014;
+	} else if (tp->version == RTL_VER_17_QFN68 ||
+		   tp->version == RTL_VER_17_QFN100) {
+		static u8 ram17[] = {
+			0x36, 0xb4, 0x23, 0x80,
+			0x38, 0xb4, 0x00, 0x61,
+			0xff, 0xff, 0xff, 0xff};
+
+		code_ver = 0x0022;
+SRC
+  python3 -I "${pack}" build "${root}/r8152.c" "${root}/out" --driver-version 2.22.1 >/dev/null 2>&1 \
+    && fail 'built from the wrong Realtek release'
+  python3 -I "${pack}" build "${root}/r8152.c" "${root}/out" --driver-version 9.8.7 >/dev/null || fail 'packer build'
+  out=$(python3 -I "${pack}" check "${root}"/out/*.fw --source "${root}/r8152.c") || fail "packer check: ${out}"
+  [[ $(grep -c ': ok, ' <<<"${out}") == 3 ]] || fail "packer outputs: ${out}"
+  grep -aFq 'rtl8157-1 v9.8.7 2030/01/02' "${root}/out/rtl8157-1.fw" && grep -aFq 'tgphy_ramcode_v14_usb_20300102' "${root}/out/rtl8157-1.fw" \
+    || fail 'version and info strings'
+  # Layout: 64-byte header, 16-byte block header + 32-byte info + patch padded
+  # to 8, then the 8-byte END block.
+  [[ $(stat -c %s "${root}/out/rtl8157-1.fw") == $((64 + 48 + 8 + 8)) ]] || fail 'rtl8157-1.fw size'
+  [[ $(stat -c %s "${root}/out/rtl8159-1.fw") == $((64 + 48 + 16 + 8)) ]] || fail 'rtl8159-1.fw size (padding)'
+  cmp -s "${root}/out/rtl8159-1.fw" "${root}/out/rtl8159-2.fw" && fail 'rtl8159-2.fw kept the -1 version string'
+  # Damage the patch: the checksum no longer matches.
+  cp "${root}/out/rtl8159-1.fw" "${root}/bad.fw"
+  printf '\x00' | dd of="${root}/bad.fw" bs=1 seek=120 conv=notrunc status=none
+  python3 -I "${pack}" check "${root}/bad.fw" >/dev/null 2>&1 && fail 'accepted a checksum mismatch'
+  # A patch that differs from the source is caught by --source.
+  sed -i 's/0x36, 0xb4, 0x23, 0x80/0x36, 0xb4, 0x23, 0x81/' "${root}/r8152.c"
+  python3 -I "${pack}" check "${root}/out/rtl8159-1.fw" --source "${root}/r8152.c" >/dev/null 2>&1 \
+    && fail 'accepted a patch that differs from r8152.c'
+  return 0
+}
+
+# build_archiso.sh's firmware block, run on its own: every pinned file lands
+# in the image and in the initramfs FILES list.
+test_archiso_rtl_usb_firmware() {
+  local root=${TEST_ROOT}/archiso-fw
+  mkdir -p "${root}"
+  sed -n '/^# --- Realtek USB Ethernet firmware/,/^# --- passwd/p' "${REPO_ROOT}/build_archiso.sh" >"${root}/block.sh"
+  grep -q 'RTL_USB_FW_FILES' "${root}/block.sh" || fail 'build_archiso.sh firmware block not found'
+  BASE_DIR=${REPO_ROOT} PROFILE_DIR=${root}/profile bash -e "${root}/block.sh" || fail 'build_archiso.sh firmware block failed'
+  cmp -s "${REPO_ROOT}/files/usr/lib/firmware/rtl_nic/rtl8157-1.fw" "${root}/profile/airootfs/usr/lib/firmware/rtl_nic/rtl8157-1.fw" \
+    && [[ -f ${root}/profile/airootfs/usr/lib/firmware/rtl_nic/rtl8159-2.fw ]] || fail 'archiso image firmware'
+  grep -Fxq 'FILES=(/usr/lib/firmware/rtl_nic/rtl8157-1.fw /usr/lib/firmware/rtl_nic/rtl8159-1.fw /usr/lib/firmware/rtl_nic/rtl8159-2.fw)' \
+    "${root}/profile/airootfs/etc/mkinitcpio.conf.d/archiso.conf" || fail "archiso initramfs FILES: $(grep FILES "${root}/profile/airootfs/etc/mkinitcpio.conf.d/archiso.conf")"
+}
 
 test_wazuh_journald() (
   load_helpers "$1"
@@ -482,8 +572,8 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   printf 'PASS %s enabled-extensions merge\n' "${script}"
   test_games_folder "${script}"
   printf 'PASS %s GNOME app-grid Games folder\n' "${script}"
-  test_rtl8159_firmware "${script}"
-  printf 'PASS %s RTL8159 firmware install and distro hand-off\n' "${script}"
+  test_rtl_usb_firmware "${script}"
+  printf 'PASS %s Realtek USB firmware (RTL8157, RTL8159) install and per-file distro hand-off\n' "${script}"
   test_wazuh_journald "${script}"
   printf 'PASS %s Wazuh journald collection (ClamAV, rasdaemon) and migration\n' "${script}"
   test_default_browser_stub "${script}"
@@ -497,6 +587,10 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
 done
 test_freon_refresh
 printf 'PASS Freon boot-time refresh converges on hardware changes\n'
+test_rtl_fw_packer
+printf 'PASS Realtek USB firmware packer (layout, build, source check, damaged-file rejection)\n'
+test_archiso_rtl_usb_firmware
+printf 'PASS build_archiso.sh Realtek USB firmware in the image and initramfs\n'
 test_pacman_statuses
 printf 'PASS pacman missing-package status handling\n'
 test_pacman_operational_failure

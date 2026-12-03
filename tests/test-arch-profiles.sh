@@ -182,8 +182,8 @@ test_check_exit_codes() (
   # The rendered Freon keyfile reads the host's sensors; covered by the
   # workstation helper tests.
   freon_sensors_current() { return 0; }
-  rtl8159_firmware_current() { return 0; }
-  rtl8159_distro_firmware() { return 1; }
+  rtl_usb_fw_current() { return 0; }
+  rtl_usb_fw_distro() { return 1; }
   # The default-browser check reads the host's gio and launchers (CI runners
   # ship Chrome); covered by the workstation helper tests.
   default_browser_status() { printf 'CURRENT default browser %s\n' "${DEFAULT_BROWSER}"; }

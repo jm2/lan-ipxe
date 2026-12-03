@@ -876,61 +876,71 @@ swap_dock_aliases() {
   fi
 }
 
-# Realtek RTL8159 10GbE USB (0bda:815a): r8152 (kernel 7.2+) requests
-# rtl_nic/rtl8159-1.fw, which linux-firmware does not ship yet; without it the
-# link flaps at 10G and settles at 1G. The vendored file is packed from
-# Realtek's GPL r8152.c v2.22.1 (provenance in
-# files/usr/lib/firmware/rtl_nic/README.md) and loads into PHY RAM on each
-# probe; nothing is flashed. Once the distro ships its own compressed copy,
-# ours (the plain name, which the kernel tries first) is removed.
-RTL8159_FW=/usr/lib/firmware/rtl_nic/rtl8159-1.fw
-RTL8159_FW_SHA256=b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856
-RTL8159_FW_CHANGED=0
+# Realtek USB Ethernet PHY patches that r8152 requests and linux-firmware does
+# not ship yet: rtl8157-1.fw (RTL8157 5GbE, 0bda:8157) and rtl8159-1.fw
+# (RTL8159 10GbE, 0bda:815a; without it the link flaps at 10G and settles at
+# 1G), plus rtl8159-2.fw, which Realtek's pending QFN68/QFN100 split requests
+# for the QFN100 RTL8159 (Realtek's own driver loads the same patch on both).
+# files/usr/lib/firmware/rtl_nic/pack.py builds them from Realtek's GPL r8152.c
+# v2.22.1 (provenance in the README there). They load into PHY RAM on each
+# probe; nothing is flashed. Once the distro ships its own compressed copy of
+# a file, ours (the plain name, which the kernel tries first) is removed.
+RTL_USB_FW_DIR=/usr/lib/firmware/rtl_nic
+RTL_USB_FW=(
+  "rtl8157-1.fw|9aa2b3faf0d1f34c54e7c6fdb0400df74728b3bb3cff0a09182a7c9eb1ae509e"
+  "rtl8159-1.fw|b72e6aeaea41549e29e3ecf0e13195dce9df65271058163583164a2de5ae6856"
+  "rtl8159-2.fw|3526d9571ffb1b4e9ce9d0c4296ed473ba21ecc56956d56c03af83056634a691"
+)
+RTL_USB_FW_CHANGED=0
 
-# rtl8159_distro_firmware: prints the distro's own rtl8159-1.fw.{xz,zst}.
-rtl8159_distro_firmware() {
+# rtl_usb_fw_distro <name>: prints the distro's own <name>.{xz,zst}.
+rtl_usb_fw_distro() {
   local ext
   for ext in xz zst; do
-    if [[ -e ${RTL8159_FW}.${ext} ]]; then
-      printf '%s\n' "${RTL8159_FW}.${ext}"
+    if [[ -e ${RTL_USB_FW_DIR}/$1.${ext} ]]; then
+      printf '%s\n' "${RTL_USB_FW_DIR}/$1.${ext}"
       return 0
     fi
   done
   return 1
 }
 
-# rtl8159_is_ours <file>: the file is the vendored firmware.
-rtl8159_is_ours() {
-  [[ -f $1 && ! -L $1 && $(sha256sum -- "$1" 2>/dev/null) == "${RTL8159_FW_SHA256} "* ]]
+# rtl_usb_fw_is_ours <file> <sha256>: the file is the vendored firmware.
+rtl_usb_fw_is_ours() {
+  [[ -f $1 && ! -L $1 && $(sha256sum -- "$1" 2>/dev/null) == "$2 "* ]]
 }
 
-# apply_rtl8159_firmware: installs (or retires) the firmware; sets
-# RTL8159_FW_CHANGED when the initramfs needs rebuilding.
-apply_rtl8159_firmware() {
-  local distro
-  RTL8159_FW_CHANGED=0
-  if distro=$(rtl8159_distro_firmware); then
-    if rtl8159_is_ours "${RTL8159_FW}"; then
-      sudo rm -f -- "${RTL8159_FW}" || die "could not remove ${RTL8159_FW}"
-      RTL8159_FW_CHANGED=1
-      note "${RTL8159_FW}: removed (the distro now ships ${distro})"
-    else
-      note "RTL8159 firmware: provided by the distro (${distro})"
+# apply_rtl_usb_firmware: installs (or retires) each file; sets
+# RTL_USB_FW_CHANGED when the initramfs needs rebuilding.
+apply_rtl_usb_firmware() {
+  local entry name sha dst distro
+  RTL_USB_FW_CHANGED=0
+  for entry in "${RTL_USB_FW[@]}"; do
+    name=${entry%%|*} sha=${entry#*|} dst=${RTL_USB_FW_DIR}/${entry%%|*}
+    if distro=$(rtl_usb_fw_distro "${name}"); then
+      if rtl_usb_fw_is_ours "${dst}" "${sha}"; then
+        sudo rm -f -- "${dst}" || die "could not remove ${dst}"
+        RTL_USB_FW_CHANGED=1
+        note "${dst}: removed (the distro now ships ${distro})"
+      else
+        note "${name}: provided by the distro (${distro})"
+      fi
+      continue
     fi
-    return 0
-  fi
-  rtl8159_is_ours "${FILES}/usr/lib/firmware/rtl_nic/rtl8159-1.fw" \
-    || die "files/usr/lib/firmware/rtl_nic/rtl8159-1.fw does not match its pinned SHA-256"
-  put_file -s "${FILES}/usr/lib/firmware/rtl_nic/rtl8159-1.fw" /usr/lib/firmware/rtl_nic/rtl8159-1.fw
-  RTL8159_FW_CHANGED=${PUT_FILE_CHANGED}
+    rtl_usb_fw_is_ours "${FILES}/usr/lib/firmware/rtl_nic/${name}" "${sha}" \
+      || die "files/usr/lib/firmware/rtl_nic/${name} does not match its pinned SHA-256"
+    put_file -s "${FILES}/usr/lib/firmware/rtl_nic/${name}" "${dst}"
+    (( PUT_FILE_CHANGED == 0 )) || RTL_USB_FW_CHANGED=1
+  done
 }
 
-# rtl8159_firmware_current: read-only mirror of apply_rtl8159_firmware.
-rtl8159_firmware_current() {
-  if rtl8159_distro_firmware >/dev/null; then
-    ! rtl8159_is_ours "${RTL8159_FW}"
+# rtl_usb_fw_current <name> <sha256>: read-only mirror of
+# apply_rtl_usb_firmware for one file.
+rtl_usb_fw_current() {
+  if rtl_usb_fw_distro "$1" >/dev/null; then
+    ! rtl_usb_fw_is_ours "${RTL_USB_FW_DIR}/$1" "$2"
   else
-    rtl8159_is_ours "${RTL8159_FW}"
+    rtl_usb_fw_is_ours "${RTL_USB_FW_DIR}/$1" "$2"
   fi
 }
 
@@ -3151,7 +3161,7 @@ check_security_state() {
 
 run_check() {
   local repo_list group_output group package_line version comparison entry
-  local owner src dst mode unit package status
+  local owner src dst mode unit package status name
   CHECK_DRIFT=0
   CHECK_CURRENT=0
   printf 'Profile: %s; mode: check (read-only)\n' "${PROFILE}"
@@ -3271,11 +3281,14 @@ run_check() {
   if [[ -f ${HOME}/.config/monitors.xml ]]; then
     check_managed_file root "${HOME}/.config/monitors.xml" /etc/xdg/monitors.xml 0644
   fi
-  if rtl8159_firmware_current; then
-    report CURRENT "RTL8159 firmware ($(rtl8159_distro_firmware || printf '%s' "${RTL8159_FW}"))"
-  else
-    report DRIFT "RTL8159 firmware ${RTL8159_FW}: missing, different, or superseded by the distro's copy"
-  fi
+  for entry in "${RTL_USB_FW[@]}"; do
+    name=${entry%%|*}
+    if rtl_usb_fw_current "${name}" "${entry#*|}"; then
+      report CURRENT "Realtek USB firmware $(rtl_usb_fw_distro "${name}" || printf '%s' "${RTL_USB_FW_DIR}/${name}")"
+    else
+      report DRIFT "Realtek USB firmware ${RTL_USB_FW_DIR}/${name}: missing, different, or superseded by the distro's copy"
+    fi
+  done
   status=$(default_browser_status)
   [[ -z ${status} ]] || report "${status%% *}" "${status#* }"
   if freon_sensors_current; then
@@ -3352,9 +3365,9 @@ print_plan() {
   done
   printf '  ~/.config/monitors.xml -> /etc/xdg/monitors.xml (if present)\n'
   printf 'PLAN: en_US.UTF-8 in /etc/locale.gen + locale-gen; /usr/bin/vi -> vim\n'
-  printf 'PLAN: RTL8159 10GbE USB firmware -> %s (SHA-256 checked; removed once the distro ships\n' "${RTL8159_FW}"
-  printf '      rtl8159-1.fw.xz/.zst)\n'
-  printf 'PLAN: dracut images regenerated/validated when boot packages or the RTL8159 firmware change; remove mkinitcpio; grub-mkconfig when needed\n'
+  printf 'PLAN: Realtek USB Ethernet firmware -> %s: %s\n' "${RTL_USB_FW_DIR}" "${RTL_USB_FW[*]%%|*}"
+  printf '      (SHA-256 checked; each removed once the distro ships its own .xz/.zst)\n'
+  printf 'PLAN: dracut images regenerated/validated when boot packages or the Realtek USB firmware change; remove mkinitcpio; grub-mkconfig when needed\n'
   printf 'PLAN: enable services:\n'
   for package in "${SERVICES[@]}"; do
     printf '  %s\n' "${package}"
@@ -3597,8 +3610,8 @@ put_file -s "${FILES}/etc/systemd/zram-generator.conf" /etc/systemd/zram-generat
 put_file -s "${FILES}/etc/cron.daily/pacman-update" /etc/cron.daily/pacman-update 0755
 ensure_symlink -s /usr/bin/vim /usr/bin/vi
 
-log "RTL8159 10GbE USB firmware"
-apply_rtl8159_firmware
+log "Realtek USB Ethernet firmware (RTL8157, RTL8159)"
+apply_rtl_usb_firmware
 
 #--- 4. dracut / mkinitcpio / GRUB ------------------------------------------
 # Installing dracut alone does not trigger its ALPM hook for kernels that were
@@ -3613,7 +3626,7 @@ DRACUT_REBUILD=0
 [[ ${BOOT_STATE_BEFORE} == "${BOOT_STATE_AFTER}" ]] || DRACUT_REBUILD=1
 pacman -Q mkinitcpio &>/dev/null && DRACUT_REBUILD=1
 # dracut includes the firmware of the modules it packs (r8152 among them).
-(( RTL8159_FW_CHANGED )) && DRACUT_REBUILD=1
+(( RTL_USB_FW_CHANGED )) && DRACUT_REBUILD=1
 
 kernel_count=0
 for pkgbase_file in /usr/lib/modules/*/pkgbase; do
