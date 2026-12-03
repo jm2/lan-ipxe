@@ -683,7 +683,7 @@ require_tools() {
         if ! command -v "$dep" &>/dev/null; then
             echo "[-] Error: required utility '$dep' not found."
             case "$dep" in
-                mstflint|mstconfig|mstfwreset) echo "    Install the mstflint package (Arch: pacman -S mstflint; Fedora: dnf install mstflint)." ;;
+                mstflint|mstconfig|mstfwreset) echo "    Install mstflint (Fedora: dnf install mstflint; Arch: it is in the AUR, yay -S mstflint). The workstation setup scripts' core profile installs it." ;;
                 lspci) echo "    Install pciutils." ;;
                 *) echo "    Install $dep." ;;
             esac

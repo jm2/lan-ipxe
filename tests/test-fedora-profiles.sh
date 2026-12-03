@@ -233,6 +233,8 @@ test_managed_files_are_applied() (
       select_profile
       [[ " ${SELECTED_PKGS[*]} " == *' rasdaemon '* && " ${SELECTED_SERVICES[*]} " == *' rasdaemon.service '* ]] \
         || fail "${profile}/${arch} does not install and enable rasdaemon"
+      [[ " ${SELECTED_PKGS[*]} " == *' mstflint '* ]] \
+        || fail "${profile}/${arch} does not install mstflint (Mellanox firmware tools)"
       for entry in "${MANAGED_FILES[@]}"; do
         grep -Fxq -- "${entry}" <<<"${seen}" && continue
         seen+="${entry}"$'\n'

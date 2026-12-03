@@ -83,6 +83,8 @@ test_profile_selection() (
     || fail 'core official set omits flatpak (goose Desktop bundle)'
   array_contains rasdaemon "${PKGS_OFFICIAL[@]}" && array_contains rasdaemon.service "${SERVICES[@]}" \
     || fail 'core does not install and enable rasdaemon'
+  # mstflint is AUR-only on Arch (not in core/extra).
+  array_contains mstflint "${PKGS_AUR[@]}" || fail 'core does not install mstflint (Mellanox firmware tools)'
   for package in "${OPENCODE_PKGS[@]}"; do
     ! array_contains "${package}" "${PKGS_OFFICIAL[@]}" "${PKGS_AUR[@]}" \
       || fail "core set still requests ${package}"

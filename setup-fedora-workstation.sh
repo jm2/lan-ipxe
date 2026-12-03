@@ -371,6 +371,7 @@ PKGS=(
   mingw64-zlib-static
   mpfr-devel
   mpv
+  mstflint
   nano
   ncurses-devel
   ndisc6
