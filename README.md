@@ -313,7 +313,17 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   (`steam-streaming`, x86_64 only on Fedora) to the LAN, as full's zone does. Where a
   game comes from several sources, an installed copy is kept and otherwise GOG wins,
   then Steam, then archive.org and the rest (`lib/select-games.awk`; the Windows
-  script mirrors it). The largest games are left out until at least 20% of the
+  script mirrors it). Builds that play over the LAN with the other PCs win over
+  the rest (`GAMES_PREFER`, `$GamesPreferPattern`): `broforce-steam`, whose
+  Goldberg build hosts and joins LAN games, and on Linux the Windows builds of
+  Serious Sam 2 and Trine 1-3, the same builds the Windows PCs run.
+  These also replace a copy of the game installed from another source
+  (`GAMES_SWAP`, `$GamesSwapPattern`): the old one is removed right before the
+  new one installs, and stays if there is no room for it. Saves of a replaced
+  native Serious Sam 2 or Trine stay in the home directory but don't carry over
+  to the Wine build. On Windows both
+  profiles also install `gbe-hostname` from the repo, which sets every user's
+  Goldberg player name to the computer's host name, as gamelaunch does on Linux. The largest games are left out until at least 20% of the
   filesystem holding `/opt` (Program Files on Windows) stays free afterwards: a
   ballpark from the packages' installed sizes (download size × 1.25 on Windows,
   whose GooGet index has none). On Linux, games install in transactions of up to

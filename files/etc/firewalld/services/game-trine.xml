@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>Trine LAN co-op</short>
+  <description>Trine 1-3 (Frozenbyte, the Windows builds with the LAN-only switch game-packages sets): the host's TCP 27300 (lobby; Trine 2 clients find hosts by probing it across their /24) and UDP 27301 (game), and Trine 1's discovery on UDP 27299 (multicast to 225.0.0.37). Hosts answer that discovery from port 27299, so the source port lets the replies back in.</description>
+  <port protocol="tcp" port="27300"/>
+  <port protocol="udp" port="27301"/>
+  <port protocol="udp" port="27299"/>
+  <source-port protocol="udp" port="27299"/>
+</service>

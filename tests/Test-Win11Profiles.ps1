@@ -20,7 +20,7 @@ $tokens.Count | Out-Null
 
 foreach ($assignmentName in @('WingetPackages', 'WingetFullPackages', 'WingetFullStorePackages', 'WingetStorePackageNames', 'WingetLegacyPackages', 'WingetPresenceOnlyPackages',
                               'RustComponents', 'ReleaseApps', 'ReleaseAppInstallerArgs', 'PowerShellRepo', 'PowerShellMetadataUrl', 'PowerShellMsiProperties', 'PowerShellMsiLog', 'MsiOkCodes', 'MsiRebootCodes', 'MsiBusyCode', 'MsiBusyAttempts', 'MsiBusyRetrySeconds', 'WingetOkCodes', 'WingetNoChangeCodes', 'WingetRebootCodes', 'WingetDeferredCodes', 'WingetRemoveOkCodes', 'WingetUserScopeElevatedCode', 'WingetSelfUpdatingCode', 'WingetLaunchAttempts', 'WingetLaunchRetrySeconds', 'WingetInstallTechMismatchCode', 'WingetUninstallWaitSeconds', 'WingetUninstallPollSeconds', 'NativeCliTools', 'WingetPackageArgs', 'GooGetReleaseRepo', 'GooGetReleaseTag', 'GooGetReleaseVersion', 'GooGetReleaseZips', 'GooGetRepoName', 'GooGetRepoUrl', 'GooGetRetiredRepos', 'GooGetAclTrustedSids', 'GooGetPackages', 'GooGetFullPackages', 'GooGetProbeTimeoutSeconds',
-                              'GamesExcludePattern', 'GamesSplitBytes', 'GamesWingetPackages', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
+                              'GamesExcludePattern', 'GamesPreferPattern', 'GamesSwapPattern', 'GamesGooGetHelpers', 'GamesSplitBytes', 'GamesWingetPackages', 'GamesReservePercent', 'GamesSizeFactor', 'VentoyRepo', 'VentoyMarkerName',
                               'DesktopGamesFolderName', 'DesktopGamesMarkerName', 'DesktopGamesMenuPattern', 'DesktopGamesExcludePatterns', 'DesktopGamesWingetShortcuts')) {
     $assignmentAst = $ast.Find({
         param($node)
@@ -193,6 +193,24 @@ function Get-TestGame {
 Assert-True ((Get-GameSourceRank -Name 'quake3-data-gog') -lt (Get-GameSourceRank -Name 'quake3-data-steam')) 'GOG ranks before Steam'
 Assert-True ((Get-GameSourceRank -Name 'wreckfest-gog-dlc1') -eq 0) 'a GOG DLC ranks as GOG'
 Assert-True ((Get-GameSourceRank -Name 'ut2004-data-steam') -lt (Get-GameSourceRank -Name 'ut2004-data-archiveorg')) 'Steam ranks before archive.org'
+Assert-True ((Get-GameSourceRank -Name 'broforce-steam' -PreferPattern $GamesPreferPattern) -lt (Get-GameSourceRank -Name 'broforce-gog' -PreferPattern $GamesPreferPattern)) 'a preferred source ranks before GOG'
+Assert-True ((Get-GameSourceRank -Name 'broforce-steam') -eq 1) 'without a pattern Steam ranks as Steam'
+Assert-True ('broforce-steam' -match $GamesPreferPattern -and 'broforce-gog' -notmatch $GamesPreferPattern -and 'xbroforce-steam' -notmatch $GamesPreferPattern) 'the prefer pattern matches whole names'
+Assert-True ($scriptText -match [regex]::Escape('-ExcludePattern $GamesExcludePattern -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern')) 'the games profiles pass the prefer and swap patterns'
+Assert-True ($GamesGooGetHelpers -contains 'gbe-hostname' -and 'gbe-hostname' -match $GamesExcludePattern) 'gbe-hostname installs as a helper, outside the game selection'
+Assert-True ('broforce-steam' -match $GamesSwapPattern -and 'broforce-steam' -match $GamesPreferPattern) 'the swap game is also preferred'
+$sel = Select-GamePackage -Packages @((Get-TestGame 'broforce-gog' 1GB), (Get-TestGame 'broforce-steam' 1GB)) -Installed @() -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern
+Assert-True ((@($sel.Install | ForEach-Object { $_.Name }) -join ',') -eq 'broforce-steam') 'the preferred source wins over GOG'
+$sel = Select-GamePackage -Packages @((Get-TestGame 'broforce-gog' 1GB), (Get-TestGame 'broforce-steam' 1GB)) -Installed @('broforce-gog') -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern
+Assert-True ($sel.Install.Count -eq 0 -and $sel.Keep -contains 'broforce-gog') 'without a swap pattern an installed GOG copy is kept'
+$broforce = @((Get-TestGame 'broforce-gog' 1GB), (Get-TestGame 'broforce-steam' 1GB))
+$sel = Select-GamePackage -Packages $broforce -Installed @('broforce-gog') -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
+Assert-True ($sel.Keep.Count -eq 0 -and $sel.Replace.Count -eq 1 -and $sel.Replace[0].Name -eq 'broforce-gog' -and $sel.Replace[0].By -eq 'broforce-steam') 'the swap game replaces an installed GOG copy'
+Assert-True ($sel.Install.Count -eq 1 -and $sel.Install[0].Name -eq 'broforce-steam' -and (@($sel.Install[0].Replaces) -join ',') -eq 'broforce-gog') 'the replacement records what it removes'
+$sel = Select-GamePackage -Packages $broforce -Installed @('broforce-gog') -Available 1GB -Total 2GB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
+Assert-True ($sel.Install.Count -eq 0 -and $sel.Replace.Count -eq 0 -and $sel.Keep -contains 'broforce-gog') 'without room for the swap game the installed copy stays'
+$sel = Select-GamePackage -Packages $broforce -Installed @('broforce-steam') -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
+Assert-True ($sel.Install.Count -eq 0 -and $sel.Replace.Count -eq 0 -and $sel.Keep -contains 'broforce-steam') 'an installed swap game just stays'
 Assert-True ((Get-GameKey -Name 'wreckfest-steam') -eq 'wreckfest' -and (Get-GameKey -Name 'etlegacy-bin') -eq 'etlegacy-bin') 'game key strips only a trailing source'
 $catalog = @(
     (Get-TestGame 'crossdock' 10MB),

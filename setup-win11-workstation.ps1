@@ -403,6 +403,19 @@ $GooGetRetiredRepos = @(
 # game's .goo download size times $GamesSizeFactor stands in (installed vs.
 # download ran 1.0-2.1x across the repo's games in 2026-11).
 $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary|gbe-hostname)$'
+# Games whose build wins over the GOG-first order (whole names), because it is
+# the one that plays over the LAN: broforce-steam has Goldberg and a fix for
+# its join race; GOG's Broforce has no offline LAN play. (GAMES_PREFER on Arch
+# and Fedora also lists the Windows builds of Serious Sam 2 and Trine, which
+# are the only builds here.) An installed copy from another source is kept,
+# except for $GamesSwapPattern games, which replace it.
+$GamesPreferPattern = '^(broforce-steam)$'
+$GamesSwapPattern = '^(broforce-steam)$'
+# GooGet packages the games and big-games profiles install besides the games
+# (updated with them): gbe-hostname sets every user's Goldberg player name to
+# the computer's host name, as gamelaunch does on Linux; without it Windows
+# players are all "gse orca". It stays out of the game selection.
+$GamesGooGetHelpers = @('gbe-hostname')
 # The games profile takes the games under $GamesSplitBytes of estimated
 # installed size (download x $GamesSizeFactor), big-games the ones at or over
 # it, with their other sources, DLC and engines (Select-GamePackage).
@@ -2709,9 +2722,14 @@ function Invoke-GooGetPackageSet {
 
 #--- games profile (standalone) ---------------------------------------------
 # The same rules as lib/select-games.awk, which the Arch and Fedora scripts
-# share. Pure: GOG ranks before Steam before any other source.
+# share. Pure: a $PreferPattern match ranks first, then GOG, then Steam, then
+# any other source.
 function Get-GameSourceRank {
-    param([Parameter(Mandatory = $true)][string]$Name)
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$PreferPattern = ''
+    )
+    if ($PreferPattern -and $Name -match $PreferPattern) { return -1 }
     if ($Name -match '(^|-)gog(-|$)') { return 0 }
     if ($Name -match '(^|-)steam(-|$)') { return 1 }
     return 2
@@ -2728,7 +2746,8 @@ function Get-GameKey {
 # Size (bytes, estimated installed), Provides, Conflicts and Depends (names;
 # Replaces counts as a conflict). Installed candidates are kept; alternatives
 # of one game (declared conflicts or provides, or the same name with another
-# source) resolve to the best-ranked source; a candidate conflicting with an
+# source) resolve to the best-ranked source ($PreferPattern, then GOG, Steam,
+# others; Get-GameSourceRank); a candidate conflicting with an
 # installed package is skipped; one depending on something only a skipped
 # candidate provides is skipped too; and the largest are dropped until at
 # least $ReservePercent of $Total stays free. A package without a known size
@@ -2746,6 +2765,13 @@ function Select-GamePackage {
         [Parameter(Mandatory = $true)][double]$Total,
         [Parameter(Mandatory = $true)][double]$ReservePercent,
         [string]$ExcludePattern = '',
+        # Whole names that win over every other source of their game.
+        [string]$PreferPattern = '',
+        # Whole names (also preferred) that replace an installed alternative
+        # instead of deferring to it: Replace lists those, and the Install
+        # entry's Replaces what it removes first. If the replacement is
+        # dropped (space, dependencies), the installed one stays.
+        [string]$SwapPattern = '',
         # The size split: a package of $SplitBytes or more is big, and so are
         # its alternatives and whatever needs something only big packages
         # provide (DLC, engines), as is a <game>-dlcN named after a big <game>
@@ -2804,8 +2830,25 @@ function Select-GamePackage {
         elseif ($byName.Contains($name)) { $byName[$name] }
         else { [pscustomobject]@{ Name = $name; Provides = @($name); Conflicts = @() } }
     })
+    $isAlternative = {
+        param($c, $i)
+        $key = Get-GameKey -Name $c.Name
+        (& $test $c.Conflicts $i.Provides) -or (& $test $i.Conflicts $c.Provides) -or
+            ($key -ne $c.Name -and $key -eq (Get-GameKey -Name $i.Name))
+    }
+    $replaced = [ordered]@{}
+    if ($SwapPattern) {
+        foreach ($c in $candidates) {
+            if ($Installed -contains $c.Name -or $c.Name -notmatch $SwapPattern) { continue }
+            foreach ($i in $installedPackages) {
+                if ($i.Name -ne $c.Name -and (& $isAlternative $c $i)) { $replaced[$i.Name] = $c.Name; $chosen.Remove($i.Name) }
+            }
+        }
+    }
+    $rank = @{}
+    foreach ($c in $candidates) { $rank[$c.Name] = Get-GameSourceRank -Name $c.Name -PreferPattern $PreferPattern }
     $order = @($candidates | Where-Object { $Installed -notcontains $_.Name } |
-        Sort-Object -Property @{ Expression = { Get-GameSourceRank -Name $_.Name } }, @{ Expression = { $_.Name } })
+        Sort-Object -Property @{ Expression = { $rank[$_.Name] } }, @{ Expression = { $_.Name } })
     $reasons = [ordered]@{}
     $fresh = [ordered]@{}
     $cKey = $null
@@ -2815,6 +2858,7 @@ function Select-GamePackage {
         $cKey = Get-GameKey -Name $c.Name
         foreach ($i in $installedPackages) {
             if ($why) { break }
+            if ($replaced.Contains($i.Name)) { continue }
             if ((& $test $c.Conflicts $i.Provides) -or (& $test $i.Conflicts $c.Provides)) { $why = "conflicts with installed $($i.Name)"; break }
             if ($cKey -ne $c.Name -and $cKey -eq (Get-GameKey -Name $i.Name)) { $why = "alternative to installed $($i.Name)"; break }
         }
@@ -2842,6 +2886,27 @@ function Select-GamePackage {
         } while ($changed)
     }
     & $closeDeps
+    # An installed package whose replacement was dropped stays: keep it again
+    # and drop new packages that are alternatives of it.
+    $restoreReplaced = {
+        do {
+            $changed = $false
+            foreach ($old in @($replaced.Keys)) {
+                if ($fresh.Contains($replaced[$old])) { continue }
+                $replaced.Remove($old)
+                if ($candidateNames -contains $old) { $chosen[$old] = $byName[$old] }
+                $i = @($installedPackages | Where-Object { $_.Name -eq $old })[0]
+                foreach ($n in @($fresh.Keys)) {
+                    if (& $isAlternative $fresh[$n] $i) {
+                        $reasons[$n] = "alternative to installed $old"
+                        $fresh.Remove($n); $chosen.Remove($n); $changed = $true
+                    }
+                }
+            }
+            if ($changed) { & $closeDeps }
+        } while ($changed)
+    }
+    & $restoreReplaced
     $reserve = $Total * $ReservePercent / 100
     $need = { [double](($fresh.Values | Measure-Object -Property Size -Sum).Sum) }
     while ($fresh.Count -and ($Available - (& $need)) -lt $reserve) {
@@ -2849,6 +2914,7 @@ function Select-GamePackage {
         $reasons[$big.Name] = "would leave less than $ReservePercent% of the disk free"
         $fresh.Remove($big.Name); $chosen.Remove($big.Name)
         & $closeDeps
+        & $restoreReplaced
     }
     $install = [System.Collections.Generic.List[object]]::new()
     $done = @{}
@@ -2858,19 +2924,22 @@ function Select-GamePackage {
             if (-not $fresh.Contains($c.Name) -or $done.ContainsKey($c.Name)) { continue }
             $needs = @($fresh.Values | Where-Object { $_.Name -ne $c.Name -and (& $test $c.Depends $_.Provides) } | ForEach-Object { $_.Name })
             if (@($needs | Where-Object { -not $done.ContainsKey($_) }).Count) { continue }
-            $install.Add([pscustomobject]@{ Name = $c.Name; Size = $c.Size; Needs = $needs })
+            $replaces = @($replaced.Keys | Where-Object { $replaced[$_] -eq $c.Name })
+            $install.Add([pscustomobject]@{ Name = $c.Name; Size = $c.Size; Needs = $needs; Replaces = $replaces })
             $done[$c.Name] = $true; $progress = $true
         }
         if (-not $progress) {
             foreach ($c in $order) {
                 if ($fresh.Contains($c.Name) -and -not $done.ContainsKey($c.Name)) {
-                    $install.Add([pscustomobject]@{ Name = $c.Name; Size = $c.Size; Needs = @() }); $done[$c.Name] = $true
+                    $replaces = @($replaced.Keys | Where-Object { $replaced[$_] -eq $c.Name })
+                    $install.Add([pscustomobject]@{ Name = $c.Name; Size = $c.Size; Needs = @(); Replaces = $replaces }); $done[$c.Name] = $true
                 }
             }
         }
     }
     return [pscustomobject]@{
-        Keep    = @($candidateNames | Where-Object { $Installed -contains $_ })
+        Keep    = @($candidateNames | Where-Object { $Installed -contains $_ -and -not $replaced.Contains($_) })
+        Replace = @(foreach ($old in $replaced.Keys) { [pscustomobject]@{ Name = $old; By = $replaced[$old] } })
         Install = @($install)
         Skip    = @(foreach ($c in $order) { if ($reasons.Contains($c.Name)) { [pscustomobject]@{ Name = $c.Name; Reason = $reasons[$c.Name] } } })
         Need    = & $need
@@ -3019,7 +3088,7 @@ function Get-GameSelection {
     if (-not $Catalog.Count) { throw "$GooGetRepoUrl lists no packages for this machine" }
     $drive = Get-GameDrive
     $selection = Select-GamePackage -Packages $Catalog -Installed $installed -InstalledSpecs $installedSpecs `
-        -Available $drive.Available -Total $drive.Total -ReservePercent $GamesReservePercent -ExcludePattern $GamesExcludePattern `
+        -Available $drive.Available -Total $drive.Total -ReservePercent $GamesReservePercent -ExcludePattern $GamesExcludePattern -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern `
         -SplitBytes $GamesSplitBytes -Side $(if ($WorkstationProfile -eq 'big-games') { 'big' } else { 'small' })
     $selection | Add-Member -NotePropertyName Drive -NotePropertyValue $drive
     $selection | Add-Member -NotePropertyName Catalog -NotePropertyValue $Catalog
@@ -3055,6 +3124,22 @@ function Invoke-GameInstall {
     return $ok
 }
 
+# googet remove <Name>: $true once it is no longer installed.
+function Invoke-GameRemove {
+    param([Parameter(Mandatory = $true)]$GooGet, [Parameter(Mandatory = $true)][string]$Name)
+    $root = Get-GooGetRoot
+    try {
+        Invoke-GooGetCommand -Exe $GooGet.Exe -Root $root -Arguments @('-noconfirm', 'remove', $Name) | Out-Host
+        $code = $LASTEXITCODE
+        $ok = @(Get-GooGetInstalledPackage -Exe $GooGet.Exe -Root $root) -notcontains $Name
+        if (-not $ok) { Write-Warning "games: $Name is still installed (googet remove exited with $code)" }
+    }
+    finally {
+        Invoke-GooGetCommand -Exe $GooGet.Exe -Root $root -Arguments @('clean') | Out-Null
+    }
+    return $ok
+}
+
 # Each game installs on its own, so a failure costs only that game (and the
 # games needing it, which are skipped rather than letting googet pick another
 # alternative). Its cached .goo is cleared afterwards, so the drive does not
@@ -3069,6 +3154,16 @@ function Install-GameSet {
             Write-Warning "games: $($game.Name) skipped; it needs $($missingNeed -join ', '), which failed"
             $failed += $game.Name
             continue
+        }
+        $old = @($game.Replaces | Where-Object { $_ })
+        if ($old.Count) {
+            Write-Note "games: replacing $($old -join ', ') with $($game.Name)"
+            $removed = @($old | Where-Object { Invoke-GameRemove -GooGet $GooGet -Name $_ })
+            if ($removed.Count -ne $old.Count) {
+                Write-Warning "games: $($game.Name) not installed; $(@($old | Where-Object { $removed -notcontains $_ }) -join ', '), which it replaces, could not be removed"
+                $failed += $game.Name
+                continue
+            }
         }
         Write-Note "games: googet install $($game.Name) (~$(Format-GameSize $game.Size))"
         if (-not (Invoke-GameInstall -GooGet $GooGet -Name $game.Name)) {
@@ -3107,11 +3202,13 @@ function Write-GameProfilePlan {
     $gib = [int]($GamesSplitBytes / 1GB)
     if ($WorkstationProfile -eq 'big-games') { Write-Note "    of $gib GiB or more installed, estimated (-Profile games has the rest)," }
     else { Write-Note "    under $gib GiB installed, estimated (-Profile big-games has the larger ones)," }
-    Write-Note '    one source per game (installed first, then GOG, Steam, other sources), dropping the largest until at'
+    Write-Note "    one source per game (installed first, then $GamesPreferPattern, GOG, Steam, other sources; $GamesSwapPattern"
+    Write-Note '    replaces an installed alternative), dropping the largest until at'
     Write-Note "    least $GamesReservePercent% of the Program Files drive stays free (size: .goo download x $GamesSizeFactor);"
     Write-Note '    installed games updated first; one googet install per game from that repo only (-sources),'
     Write-Note '    its cached .goo cleared afterwards; stops while enthoo is unreachable'
     Write-Note "Steam client from WinGet: $($GamesWingetPackages -join ', ') (installed if missing, otherwise upgraded unless -NoUpgrade)"
+    Write-Note "From the repo besides the games: $($GamesGooGetHelpers -join ', ') (Goldberg player name = host name; installed if missing, otherwise updated unless -NoUpgrade)"
     Write-DesktopGamesPlan
 }
 
@@ -3137,7 +3234,10 @@ function Invoke-GameProfileCheck {
     try { $selection = Get-GameSelection -GooGet $googet }
     catch { Write-Note "NOTE    games: not queried ($($_.Exception.Message))"; return }
     foreach ($name in $selection.Keep) { Write-State $true "game $name" }
+    foreach ($r in $selection.Replace) { Write-State $false "game $($r.Name)" "installed; $($r.By) replaces it" }
     foreach ($game in $selection.Install) { Write-State $false "game $($game.Name)" 'not installed' }
+    $installed = @(Get-GooGetInstalledPackage -Exe $googet.Exe -Root (Get-GooGetRoot))
+    foreach ($name in $GamesGooGetHelpers) { Write-State ($installed -contains $name) "game helper $name" 'not installed' }
     foreach ($skip in $selection.Skip) { Write-Note "NOTE    game $($skip.Name): skipped, $($skip.Reason)" }
     Write-GameSpace -Selection $selection
 }
@@ -3197,6 +3297,7 @@ function Invoke-GameProfile {
         $selection = Get-GameSelection -GooGet $googet -Catalog $selection.Catalog
     }
     Write-Note "$($selection.Keep.Count) installed, $($selection.Install.Count) to install, $($selection.Skip.Count) skipped"
+    foreach ($r in $selection.Replace) { Write-Note "replacing $($r.Name) with $($r.By)" }
     Write-GameSpace -Selection $selection
     foreach ($skip in $selection.Skip) { Write-Note "skipped $($skip.Name): $($skip.Reason)" }
     $installFailed = @()
@@ -3204,7 +3305,14 @@ function Invoke-GameProfile {
         Write-Step "Installing $($selection.Install.Count) game(s)"
         $installFailed = @(Install-GameSet -GooGet $googet -Selection $selection)
     }
-    $result.Failed = @($updateFailed) + @($installFailed)
+    $helperFailed = @()
+    $installedNow = @(Get-GooGetInstalledPackage -Exe $googet.Exe -Root (Get-GooGetRoot))
+    foreach ($name in $GamesGooGetHelpers) {
+        if ($NoUpgrade -and $installedNow -contains $name) { continue }
+        Write-Note "games: googet install $name (helper)"
+        if (-not (Invoke-GameInstall -GooGet $googet -Name $name)) { $helperFailed += $name }
+    }
+    $result.Failed = @($updateFailed) + @($installFailed) + @($helperFailed)
     $result.Installed = $selection.Install.Count - $installFailed.Count
     $result.Kept = $selection.Keep.Count
     $result.Skipped = $selection.Skip.Count

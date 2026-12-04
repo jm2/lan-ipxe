@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <short>Source engine games LAN</short>
+  <description>Valve Source engine listen servers (Half-Life 2: Deathmatch, Counter-Strike: Source, Team Fortress 2, CS:GO and Left 4 Dead 1 and 2): the hosting player's game port UDP 27015 and its RCON port TCP 27015. Players join with connect &lt;host IP&gt; in the console (listen servers don't appear in the LAN list); Goldberg's own LAN traffic is game-gbe-fork.</description>
+  <port protocol="udp" port="27015"/>
+  <port protocol="tcp" port="27015"/>
+</service>
