@@ -348,7 +348,7 @@ rebuilding the initramfs) reverts it. Check an adapter with `ethtool -i <iface>`
 (`Speed: 10000Mb/s`, or `5000Mb/s` on an RTL8157).
 
 Every Fedora and Arch workstation profile installs `rasdaemon`, enables it, and starts it
-right away. It records the hardware errors the kernel reports: RAM errors from the memory
+right away. On Arch it comes from the AUR, so it is enabled and started after the AUR phase. It records the hardware errors the kernel reports: RAM errors from the memory
 controller (corrected and uncorrected ECC, where the platform has an EDAC driver), CPU
 machine checks and PCIe errors. They go to the journal and to a local database. Use
 `ras-mc-ctl --summary` or `--errors` to see them, and `ras-mc-ctl --status` to check that the

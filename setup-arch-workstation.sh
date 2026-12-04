@@ -307,7 +307,6 @@ PKGS_OFFICIAL_CORE=(
   python
   qemu-user-static
   qemu-user-static-binfmt
-  rasdaemon
   rpm-tools
   rsync
   ruby
@@ -373,9 +372,9 @@ PKGS_OFFICIAL_FULL=(
   wine
 )
 
-# AUR (via yay), core profile. aide and wazuh-agent live here because neither
-# is in the official repositories; the AIDE database and the Wazuh enablement
-# therefore run after the AUR phase (step 13).
+# AUR (via yay), core profile. aide, rasdaemon and wazuh-agent live here
+# because none is in the official repositories; the AIDE database, rasdaemon
+# and the Wazuh enablement therefore run after the AUR phase (step 13).
 PKGS_AUR_CORE=(
   aide
   android-ndk
@@ -399,6 +398,7 @@ PKGS_AUR_CORE=(
   payload-dumper-go-bin
   powershell-bin
   qdl
+  rasdaemon
   sit-git
   ventoy-bin
   wazuh-agent
@@ -456,7 +456,6 @@ SERVICES=(
   NetworkManager-dispatcher.service
   NetworkManager-wait-online.service
   NetworkManager.service
-  rasdaemon.service
   sshd.service
 )
 
@@ -3310,7 +3309,7 @@ run_check() {
   check_system_state
   check_security_state
 
-  for unit in "${SERVICES[@]}" cockpit.socket; do
+  for unit in "${SERVICES[@]}" rasdaemon.service cockpit.socket; do
     if systemctl is-enabled --quiet "${unit}" 2>/dev/null; then
       report CURRENT "${unit}: enabled"
     else
@@ -3373,6 +3372,7 @@ print_plan() {
     printf '  %s\n' "${package}"
   done
   printf '  cockpit.socket (enable --now)\n'
+  printf '  rasdaemon.service (AUR: enabled and started after the AUR phase)\n'
   printf 'PLAN: ClamAV: freshclam daemon + one-time DB bootstrap, clamav-daemon,\n'
   printf '      notify-only on-access for ~/Downloads, /run/media mount watcher (read-only scans)\n'
   printf 'PLAN: firewalld workstation default zone (ssh, plex-remote, dhcpv6-client, mdns; reject\n'
@@ -3685,15 +3685,6 @@ log "Services"
 for unit in "${SERVICES[@]}"; do
   enable_unit "${unit}"
 done
-# rasdaemon (ECC/MCE/PCIe error logging) is safe to start now, so hardware
-# errors are recorded from this run on rather than only after the next boot.
-if systemctl is-active --quiet rasdaemon.service; then
-  note "rasdaemon.service: running"
-elif sudo systemctl start rasdaemon.service; then
-  note "rasdaemon.service: started"
-else
-  warn "rasdaemon.service did not start; it is enabled and comes up on the next boot"
-fi
 
 log "Cockpit (https://localhost:9090)"
 sudo systemctl enable --now cockpit.socket
@@ -4010,9 +4001,9 @@ note "AIDE database initialization and timer: after the AUR phase below"
 # AUR PKGBUILDs are third-party code. Keep this phase last so an AUR build
 # cannot alter user-writable repository payloads before they are installed as
 # root, drop the setup script's cached sudo credential, and leave yay's review
-# prompts enabled. The AUR set includes the security tooling that upstream
-# does not package (aide, wazuh-agent); their privileged follow-ups run in
-# step 13, after the interactive builds.
+# prompts enabled. The AUR set includes the system tooling that upstream does
+# not package (aide, rasdaemon, wazuh-agent); their privileged follow-ups run
+# in step 13, after the interactive builds.
 log "AUR packages (interactive review required)"
 warn "AUR PKGBUILDs execute third-party code. Read yay's diffs before approving builds."
 sudo -k
@@ -4070,12 +4061,13 @@ done
 ! pacman -Q vscodium-bin &>/dev/null || die "VSCodium is still installed"
 pacman -Q aide &>/dev/null || die "the AUR phase did not install aide"
 pacman -Q wazuh-agent &>/dev/null || die "the AUR phase did not install wazuh-agent"
+pacman -Q rasdaemon &>/dev/null || die "the AUR phase did not install rasdaemon"
 
-#--- 13. AIDE database + Wazuh enablement (after the AUR phase) --------------
+#--- 13. AIDE database, rasdaemon, Wazuh enablement (after the AUR phase) ---
 # The AUR phase dropped the cached sudo credential on purpose, so
 # re-authenticate here - but only when work actually remains, keeping
 # converged reruns prompt-free.
-log "AIDE database and Wazuh agent (post-AUR)"
+log "AIDE database, rasdaemon and Wazuh agent (post-AUR)"
 # /var/lib/aide is root-only, so the database cannot be tested before
 # re-authenticating; the timer is only enabled after a successful init, so an
 # enabled+active timer stands in for "database present".
@@ -4089,8 +4081,23 @@ else
   systemctl is-enabled --quiet wazuh-agent 2>/dev/null && wazuh_work=1
   systemctl is-active --quiet wazuh-agent 2>/dev/null && wazuh_work=1
 fi
-if (( aide_work || wazuh_work )); then
+ras_work=0
+systemctl is-enabled --quiet rasdaemon.service 2>/dev/null || ras_work=1
+systemctl is-active --quiet rasdaemon.service 2>/dev/null || ras_work=1
+if (( aide_work || wazuh_work || ras_work )); then
   sudo -v || die "sudo re-authentication failed for the post-AUR security steps"
+fi
+# rasdaemon (ECC/MCE/PCIe error logging) comes from the AUR, so it is enabled
+# here, and started right away so hardware errors are recorded from this run on.
+if (( ras_work )); then
+  sudo systemctl enable rasdaemon.service || die "could not enable rasdaemon.service"
+  if sudo systemctl start rasdaemon.service; then
+    note "rasdaemon.service: enabled and running"
+  else
+    warn "rasdaemon.service did not start; it is enabled and comes up on the next boot"
+  fi
+else
+  note "rasdaemon.service: running"
 fi
 if (( aide_work )) && ! sudo test -f /var/lib/aide/aide.db.gz; then
   # One-time baseline. Deliberately not re-run after updates: see the scope

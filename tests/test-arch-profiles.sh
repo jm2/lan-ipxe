@@ -81,8 +81,13 @@ test_profile_selection() (
   done
   array_contains flatpak "${PKGS_OFFICIAL[@]}" \
     || fail 'core official set omits flatpak (goose Desktop bundle)'
-  array_contains rasdaemon "${PKGS_OFFICIAL[@]}" && array_contains rasdaemon.service "${SERVICES[@]}" \
-    || fail 'core does not install and enable rasdaemon'
+  # rasdaemon is AUR-only on Arch: installed in the AUR phase and enabled
+  # after it, never with the official set or the pre-AUR services.
+  array_contains rasdaemon "${PKGS_AUR[@]}" && ! array_contains rasdaemon "${PKGS_OFFICIAL[@]}" \
+    && ! array_contains rasdaemon.service "${SERVICES[@]}" || fail 'rasdaemon must come from the AUR on Arch'
+  awk '/^  yay -S --needed "\$\{MISSING_PKGS\[@\]\}"$/ { aur = NR }
+       /^  sudo systemctl enable rasdaemon\.service / { if (aur) enabled = NR }
+       END { exit !enabled }' "${SCRIPT}" || fail 'rasdaemon.service is not enabled after the AUR phase'
   # mstflint is AUR-only on Arch (not in core/extra).
   array_contains mstflint "${PKGS_AUR[@]}" || fail 'core does not install mstflint (Mellanox firmware tools)'
   for package in "${OPENCODE_PKGS[@]}"; do
