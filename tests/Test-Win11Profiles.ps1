@@ -229,6 +229,16 @@ $sel = Select-GamePackage -Packages $broforce -Installed @('broforce-gog') -Avai
 Assert-True ($sel.Install.Count -eq 0 -and $sel.Replace.Count -eq 0 -and $sel.Keep -contains 'broforce-gog') 'without room for the swap game the installed copy stays'
 $sel = Select-GamePackage -Packages $broforce -Installed @('broforce-steam') -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
 Assert-True ($sel.Install.Count -eq 0 -and $sel.Replace.Count -eq 0 -and $sel.Keep -contains 'broforce-steam') 'an installed swap game just stays'
+# Wreckfest's Steam build (Goldberg LAN IDs) wins; its GOG DLC (.goo: no
+# declared dependencies) neither installs without the GOG game nor outlives it.
+Assert-True ('wreckfest-steam' -match $GamesSwapPattern -and 'wreckfest-steam' -match $GamesPreferPattern) 'Wreckfest Steam is preferred and swaps'
+$wreckfest = @((Get-TestGame 'wreckfest-gog' 30GB), (Get-TestGame 'wreckfest-steam' 34GB), (Get-TestGame 'wreckfest-gog-dlc1' 1MB), (Get-TestGame 'wreckfest-gog-dlc2' 1MB))
+$sel = Select-GamePackage -Packages $wreckfest -Installed @() -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
+Assert-True ((@($sel.Install | ForEach-Object { $_.Name }) -join ',') -eq 'wreckfest-steam') 'Wreckfest Steam installs without the GOG DLC'
+$sel = Select-GamePackage -Packages $wreckfest -Installed @('wreckfest-gog', 'wreckfest-gog-dlc1', 'wreckfest-gog-dlc2') -Available 1TB -Total 2TB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
+Assert-True ($sel.Keep.Count -eq 0 -and $sel.Install.Count -eq 1 -and $sel.Install[0].Name -eq 'wreckfest-steam' -and ((@($sel.Install[0].Replaces) | Sort-Object) -join ',') -eq 'wreckfest-gog,wreckfest-gog-dlc1,wreckfest-gog-dlc2') 'Wreckfest Steam replaces the GOG copy and its DLC'
+$sel = Select-GamePackage -Packages $wreckfest -Installed @('wreckfest-gog', 'wreckfest-gog-dlc1', 'wreckfest-gog-dlc2') -Available 20GB -Total 50GB -ReservePercent 20 -PreferPattern $GamesPreferPattern -SwapPattern $GamesSwapPattern
+Assert-True ($sel.Install.Count -eq 0 -and $sel.Replace.Count -eq 0 -and $sel.Keep.Count -eq 3) 'without room for Wreckfest Steam the GOG copy and its DLC stay'
 Assert-True ((Get-GameKey -Name 'wreckfest-steam') -eq 'wreckfest' -and (Get-GameKey -Name 'etlegacy-bin') -eq 'etlegacy-bin') 'game key strips only a trailing source'
 $catalog = @(
     (Get-TestGame 'crossdock' 10MB),

@@ -417,12 +417,15 @@ $GooGetRetiredRepos = @(
 $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary|gbe-hostname)$'
 # Games whose build wins over the GOG-first order (whole names), because it is
 # the one that plays over the LAN: broforce-steam has Goldberg and a fix for
-# its join race; GOG's Broforce has no offline LAN play. (GAMES_PREFER on Arch
-# and Fedora also lists the Windows builds of Serious Sam 2 and Trine, which
-# are the only builds here.) An installed copy from another source is kept,
-# except for $GamesSwapPattern games, which replace it.
-$GamesPreferPattern = '^(broforce-steam)$'
-$GamesSwapPattern = '^(broforce-steam)$'
+# its join race; GOG's Broforce has no offline LAN play. wreckfest-steam gets
+# its LAN player ID from Goldberg instead of the Windows user name (GOG's
+# build), the same build the Linux PCs run, whose GOG copy clashes under umu.
+# (GAMES_PREFER on Arch and Fedora also lists the Windows builds of Serious Sam
+# 2 and Trine, which are the only builds here.) An installed copy from another
+# source is kept, except for $GamesSwapPattern games, which replace it along
+# with its installed DLC.
+$GamesPreferPattern = '^(broforce-steam|wreckfest-steam)$'
+$GamesSwapPattern = '^(broforce-steam|wreckfest-steam)$'
 # GooGet packages the games and big-games profiles install besides the games
 # (updated with them): gbe-hostname sets every user's Goldberg player name to
 # the computer's host name, as gamelaunch does on Linux; without it Windows
@@ -2803,6 +2806,11 @@ function Select-GamePackage {
             Depends   = @($p.Depends | Where-Object { $_ })
         }
     }
+    # .goo packages declare no dependencies: a <game>-dlcN needs its <game>
+    # when the catalog has it, so DLC never installs without its game.
+    foreach ($p in $byName.Values) {
+        if (-not $p.Depends.Count -and $p.Name -match '^(.+)-dlc\d+$' -and $byName.Contains($Matches[1])) { $p.Depends = @($Matches[1]) }
+    }
     $test = { param($a, $b) @($a | Where-Object { $b -contains $_ }).Count -gt 0 }
     $alternatives = {
         param($a, $b)
@@ -2856,6 +2864,27 @@ function Select-GamePackage {
                 if ($i.Name -ne $c.Name -and (& $isAlternative $c $i)) { $replaced[$i.Name] = $c.Name; $chosen.Remove($i.Name) }
             }
         }
+        # Their add-ons (DLC) go with them: an installed package needing
+        # something only replaced packages provide (by its catalog entry) and
+        # their replacement does not, or a <game>-dlcN named after a replaced
+        # <game> (.goo packages declare no dependencies).
+        do {
+            $changed = $false
+            foreach ($i in $installedPackages) {
+                if ($replaced.Contains($i.Name)) { continue }
+                $owner = $null
+                if ($i.Name -match '^(.+)-dlc\d+$' -and $replaced.Contains($Matches[1])) { $owner = [string]$replaced[$Matches[1]] }
+                elseif ($byName.Contains($i.Name)) {
+                    foreach ($d in $byName[$i.Name].Depends) {
+                        $owners = @($installedPackages | Where-Object { $_.Name -ne $i.Name -and $_.Provides -contains $d })
+                        if (-not $owners.Count -or @($owners | Where-Object { -not $replaced.Contains($_.Name) }).Count) { continue }
+                        $by = [string]$replaced[$owners[0].Name]
+                        if ($byName[$by].Provides -notcontains $d) { $owner = $by; break }
+                    }
+                }
+                if ($owner) { $replaced[$i.Name] = $owner; $chosen.Remove($i.Name); $changed = $true }
+            }
+        } while ($changed)
     }
     $rank = @{}
     foreach ($c in $candidates) { $rank[$c.Name] = Get-GameSourceRank -Name $c.Name -PreferPattern $PreferPattern }

@@ -141,14 +141,18 @@ GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|n
 # it is the one that plays over the LAN with the other PCs: broforce-steam has
 # Goldberg and a fix for its join race (GOG's Broforce has no offline LAN
 # play); Serious Sam 2 and Trine 1-3 take their Windows builds, which Windows
-# PCs run too (the native Linux ports are other versions). An installed copy
-# from another source is kept, except for the GAMES_SWAP games.
-GAMES_PREFER='broforce-steam|serioussam2-wine-steam|trine-wine-gog|trine2-wine-gog|trine3-wine-gog'
+# PCs run too (the native Linux ports are other versions); wreckfest-wine-steam
+# gets its LAN player ID from Goldberg, while GOG's Wreckfest derives it from
+# the Windows user name, which umu/Proton reports as "steamuser" on every PC,
+# so two Linux PCs on umu kick each other ("Already Logged In"). An installed
+# copy from another source is kept, except for the GAMES_SWAP games.
+GAMES_PREFER='broforce-steam|serioussam2-wine-steam|trine-wine-gog|trine2-wine-gog|trine3-wine-gog|wreckfest-wine-steam'
 # GAMES_PREFER games that replace an installed alternative of theirs (removed
 # right before the preferred one installs): all of them, so every PC ends up on
 # the build that plays with the others. Saves from a replaced native Serious
 # Sam 2 or Trine stay in the home directory but aren't moved to the Wine build.
-GAMES_SWAP='broforce-steam|serioussam2-wine-steam|trine-wine-gog|trine2-wine-gog|trine3-wine-gog'
+# A replaced game's installed DLC (GOG Wreckfest's season passes) goes with it.
+GAMES_SWAP='broforce-steam|serioussam2-wine-steam|trine-wine-gog|trine2-wine-gog|trine3-wine-gog|wreckfest-wine-steam'
 # The games profile takes the games under GAMES_SPLIT_BYTES of installed size,
 # big-games the ones at or over it (with their other sources, DLC and
 # engines; see lib/select-games.awk).

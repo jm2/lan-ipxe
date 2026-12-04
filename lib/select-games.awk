@@ -35,7 +35,10 @@
 #     profile.
 #   - Installed candidates are kept, so earlier choices win, except that a
 #     `swap` package replaces the installed alternatives of its game (removed
-#     right before it installs). If it ends up not installing, they stay.
+#     right before it installs), along with their installed add-ons: a
+#     package needing something only replaced packages provide (and the
+#     replacement does not), or a <game>-dlcN named after a replaced <game>.
+#     If it ends up not installing, they all stay.
 #   - Alternatives of one game (declared conflicts or provides, or names
 #     that differ only in a trailing -gog/-steam/-archiveorg/-revoltio/-hib
 #     source) resolve to a `prefer` match first, then GOG, then Steam, then
@@ -43,6 +46,8 @@
 #   - A candidate conflicting with any installed package, or another source
 #     of a game installed from a source the repository no longer publishes,
 #     is skipped.
+#   - A <game>-dlcN that declares no dependencies (GooGet) needs its <game>
+#     when the repository publishes it.
 #   - A candidate needing something that only a skipped candidate provides
 #     is skipped too (a GOG DLC once the GOG game lost, an engine whose
 #     data package was dropped), so no unwanted alternative is pulled in.
@@ -207,6 +212,27 @@ function installed_alternative(n, o) {
   return game_key(n) != n && game_key(o) == game_key(n)
 }
 
+# addon_owner <installed>: the package replacing what the installed package is
+# an add-on of (it needs something that only replaced packages provide and
+# their replacement does not, or it is a <game>-dlcN named after a replaced
+# <game>: GooGet packages declare no dependencies), or "".
+function addon_owner(o,   base, deps, k, m, d, p, by, kept) {
+  base = o
+  if (sub(/-dlc[0-9]+$/, "", base) && (base in replaced)) return replaced[base]
+  m = split((o in rdep) ? rdep[o] : "", deps, " ")
+  for (k = 1; k <= m; k++) {
+    d = deps[k]; by = ""; kept = 0
+    if (d == "") continue
+    for (p in inst) {
+      if (p == o || !has(iprov[p], d)) continue
+      if (p in replaced) { if (by == "") by = replaced[p] }
+      else kept = 1
+    }
+    if (by != "" && !kept && !has(rprov[by], d)) return by
+  }
+  return ""
+}
+
 # restore_replaced: an installed package whose replacement was dropped stays
 # installed after all, so it is kept again, and a new package conflicting
 # with it is dropped.
@@ -234,6 +260,12 @@ function need_bytes(   n, sum) {
 }
 
 END {
+  # GooGet packages declare no dependencies: a <game>-dlcN needs its <game>
+  # when the repository has it, so DLC never installs without its game.
+  for (i = 1; i <= nr; i++) {
+    n = rname[i]; base = n
+    if (rdep[n] == "" && sub(/-dlc[0-9]+$/, "", base) && (base in rsize)) rdep[n] = base
+  }
   mark_big()
   for (i = 1; i <= nr; i++) {
     n = rname[i]
@@ -253,6 +285,17 @@ END {
       if (o != n && installed_alternative(n, o)) { replaced[o] = n; delete chosen[o] }
     }
   }
+  # Their add-ons (DLC) go with them.
+  do {
+    changed = 0
+    for (j = 1; j <= ni; j++) {
+      o = iname[j]
+      if (o in replaced) continue
+      owner = addon_owner(o)
+      if (owner == "") continue
+      replaced[o] = owner; delete chosen[o]; changed = 1
+    }
+  } while (changed)
 
   # Candidates still to install, best source first (insertion sort: POSIX awk
   # has no sort, and the repository holds a few hundred packages at most).
