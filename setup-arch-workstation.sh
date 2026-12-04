@@ -125,7 +125,7 @@ GAME_PACKAGES_TOGGLE=/usr/local/libexec/game-packages-repo
 # runtimes: the games depend on what they need), keeping
 # GAMES_RESERVE_PERCENT of the filesystem holding GAMES_TARGET free.
 SELECT_GAMES_AWK=${SCRIPT_DIR}/lib/select-games.awk
-GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|netatalk-appletalk|owntone-server|geysermc-bin|knockoutcity-server|agelanserver(-companion)?-bin|gamelaunch|gbe-fork-bin|xlln-bin|wine-ipv6only|umu-launcher|steamcmd|gconf|gtk2|openssl-1[.]0|xf86miscproto|lib[a-z0-9_.+-]*'
+GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|netatalk-appletalk|owntone-server|geysermc-bin|knockoutcity-server|agelanserver(-companion)?-bin|dxvk-bin|gamelaunch|gbe-fork-bin|xlln-bin|wine-ipv6only|umu-launcher|steamcmd|gconf|gtk2|openssl-1[.]0|xf86miscproto|lib[a-z0-9_.+-]*'
 # Games whose build wins over the usual GOG-first order (whole names), because
 # it is the one that plays over the LAN with the other PCs: broforce-steam has
 # Goldberg and a fix for its join race (GOG's Broforce has no offline LAN
@@ -424,7 +424,6 @@ PKGS_AUR_CORE=(
 # and desktop media
 PKGS_AUR_FULL=(
   airshipper
-  dxvk-bin
   lgogdownloader
   luxtorpeda-bin
   maelstrom
@@ -455,6 +454,9 @@ GAME_REPO_PKGS_FULL=(
   "bugdom2|bugdom2"
   # jm2's LAN-multiplayer fork; replaces the source-built AUR package.
   "cro-mag-rally-net-bin|cro-mag-rally-net"
+  # Upstream's DXVK, which gamelaunch links into Wine prefixes (game-packages
+  # backports the AUR package of the same name).
+  "dxvk-bin|dxvk-bin"
   "mightymike|mightymike"
   "nanosaur|nanosaur"
   "nanosaur2|nanosaur2"

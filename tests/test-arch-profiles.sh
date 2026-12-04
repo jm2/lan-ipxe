@@ -296,7 +296,7 @@ test_check_exit_codes() (
   PROFILE=full; select_profile full
   # The differently named AUR build of jm2's Cro-Mag Rally is a note: a run
   # that reaches the LAN replaces it with the repository package.
-  game_installed+='bugdom bugdom2 mightymike nanosaur nanosaur2 ottomatic steamcmd '
+  game_installed+='bugdom bugdom2 dxvk-bin mightymike nanosaur nanosaur2 ottomatic steamcmd '
   installed=' cro-mag-rally-net '
   output=$(run_check) || true
   [[ ${output} == *'NOTE     cro-mag-rally-net: AUR fallback for game-packages cro-mag-rally-net-bin'* \
@@ -700,7 +700,7 @@ test_game_repo_install() (
   install_game_repo_pkgs >/dev/null
   [[ $(sed -n 1p "${calls}") == 'pacman -Rns --noconfirm cro-mag-rally-net' ]] \
     || fail "the AUR Cro-Mag Rally was not removed for its repository successor: $(cat "${calls}")"
-  [[ $(sed -n 2p "${calls}") == 'pacman -S --needed --noconfirm balun-bin carryout-bin crossdock-bin transom-bin tributary-bin bugdom bugdom2 cro-mag-rally-net-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
+  [[ $(sed -n 2p "${calls}") == 'pacman -S --needed --noconfirm balun-bin carryout-bin crossdock-bin transom-bin tributary-bin bugdom bugdom2 cro-mag-rally-net-bin dxvk-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
     || fail "game-packages packages were not installed from the repository: $(cat "${calls}")"
   (( ${#GAME_REPO_AUR_FALLBACK[@]} == 0 )) || fail 'a reachable repository left AUR fallbacks'
 
@@ -709,7 +709,7 @@ test_game_repo_install() (
   synced=0; have=([balun-bin]=1 [cro-mag-rally-net]=1); : >"${calls}"
   install_game_repo_pkgs >/dev/null
   [[ ! -s ${calls} ]] || fail "an unreachable repository ran: $(cat "${calls}")"
-  [[ ${GAME_REPO_AUR_FALLBACK[*]} == 'carryout-bin crossdock-bin transom-bin tributary-bin bugdom bugdom2 cro-mag-rally-net mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
+  [[ ${GAME_REPO_AUR_FALLBACK[*]} == 'carryout-bin crossdock-bin transom-bin tributary-bin bugdom bugdom2 cro-mag-rally-net dxvk-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
     || fail "unexpected AUR fallbacks: ${GAME_REPO_AUR_FALLBACK[*]}"
 
   # Reachable but not (yet) publishing a package: that one falls back to the
@@ -730,7 +730,7 @@ test_game_repo_install() (
   NO_UPGRADE=1
   synced=1; have=([balun-bin]=1 [cro-mag-rally-net]=1 [bugdom]=1); : >"${calls}"
   install_game_repo_pkgs >/dev/null
-  [[ $(cat "${calls}") == 'pacman -S --needed --noconfirm carryout-bin crossdock-bin transom-bin tributary-bin bugdom2 mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
+  [[ $(cat "${calls}") == 'pacman -S --needed --noconfirm carryout-bin crossdock-bin transom-bin tributary-bin bugdom2 dxvk-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
     || fail "--no-upgrade touched installed packages: $(cat "${calls}")"
 )
 test_game_repo_install
