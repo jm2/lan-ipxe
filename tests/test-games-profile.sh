@@ -17,6 +17,21 @@ arch_exclude=$(sed -n "s/^GAMES_EXCLUDE='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch
 fedora_exclude=$(sed -n "s/^GAMES_EXCLUDE='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
 [[ -n ${arch_exclude} && ${arch_exclude} == "${fedora_exclude}" ]] \
   || fail 'the Arch and Fedora scripts must share one GAMES_EXCLUDE'
+arch_prefer=$(sed -n "s/^GAMES_PREFER='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch-workstation.sh")
+fedora_prefer=$(sed -n "s/^GAMES_PREFER='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
+[[ -n ${arch_prefer} && ${arch_prefer} == "${fedora_prefer}" ]] \
+  || fail 'the Arch and Fedora scripts must share one GAMES_PREFER'
+arch_swap=$(sed -n "s/^GAMES_SWAP='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-arch-workstation.sh")
+fedora_swap=$(sed -n "s/^GAMES_SWAP='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-workstation.sh")
+[[ -n ${arch_swap} && ${arch_swap} == "${fedora_swap}" ]] \
+  || fail 'the Arch and Fedora scripts must share one GAMES_SWAP'
+for name in ${arch_swap//|/ }; do
+  [[ "|${arch_prefer}|" == *"|${name}|"* ]] || fail "GAMES_SWAP lists ${name}, which GAMES_PREFER does not"
+done
+for name in broforce-steam serioussam2-wine-steam trine-wine-gog trine2-wine-gog trine3-wine-gog; do
+  [[ "|${arch_prefer}|" == *"|${name}|"* && "|${arch_swap}|" == *"|${name}|"* ]] \
+    || fail "GAMES_PREFER and GAMES_SWAP list ${name}"
+done
 arch_split=$(sed -n 's/^GAMES_SPLIT_BYTES=\(.*\)$/\1/p' "${REPO_ROOT}/setup-arch-workstation.sh")
 fedora_split=$(sed -n 's/^GAMES_SPLIT_BYTES=\(.*\)$/\1/p' "${REPO_ROOT}/setup-fedora-workstation.sh")
 [[ ${arch_split} == '$(( 50 * 1024 * 1024 * 1024 ))' && ${arch_split} == "${fedora_split}" ]] \
@@ -25,7 +40,7 @@ fedora_split=$(sed -n 's/^GAMES_SPLIT_BYTES=\(.*\)$/\1/p' "${REPO_ROOT}/setup-fe
 # select <avail> <total> [small|big] < records: run the selector with a 20%
 # reserve and, with a side, the 50 GiB split.
 select_games() {
-  awk -v exclude="${arch_exclude}" -v avail="$1" -v total="$2" -v reserve=20 \
+  awk -v exclude="${arch_exclude}" -v prefer="${arch_prefer}" -v swap="${arch_swap}" -v avail="$1" -v total="$2" -v reserve=20 \
     -v split_at=$(( 50 * 1024 * 1024 * 1024 )) -v side="${3:-}" -f "${SELECT}"
 }
 
@@ -111,6 +126,47 @@ test_selector() {
     || fail "providers install before their users (got: ${installs})"
   grep -qx "install ut2004-bin $((GB / 7)) ut2004-data-gog" <<<"${out}" \
     || fail 'ut2004-bin lists the provider it needs'
+
+  # A preferred source (broforce-steam: LAN play) beats GOG, natives and Wine
+  # twins alike (conflicts as game-packages declares them), and replaces an
+  # installed alternative unless there is no room for it.
+  broforce() {
+    printf 'R\t%s\t%s\t%s\t%s\t%s\n' \
+      broforce-gog $((GB / 2)) broforce 'broforce-steam broforce-wine-gog' gamelaunch \
+      broforce-wine-gog $((GB / 2)) broforce 'broforce-gog broforce-steam broforce-wine-steam' gamelaunch \
+      broforce-steam $((GB / 2)) broforce broforce-gog 'gamelaunch gbe-fork-bin' \
+      broforce-wine-steam $((GB / 2)) '' 'broforce-steam broforce-gog broforce-wine-gog' 'gamelaunch gbe-fork-bin'
+  }
+  out=$(broforce | select_games $((1000 * GB)) $((2000 * GB)))
+  installs=$(awk '$1 == "install" { print $2 }' <<<"${out}" | tr '\n' ' ')
+  [[ ${installs} == 'broforce-steam ' ]] || fail "the preferred source wins over GOG (got: ${installs})"
+  out=$({ broforce; printf 'I\tbroforce-gog\tbroforce\tbroforce-steam broforce-wine-gog\n'; } | select_games $((1000 * GB)) $((2000 * GB)))
+  grep -qx 'replace broforce-gog broforce-steam' <<<"${out}" && grep -qx "install broforce-steam $((GB / 2))" <<<"${out}" \
+    && ! grep -q '^keep' <<<"${out}" || fail "the swap game replaces an installed GOG copy (got: ${out})"
+  out=$({ broforce; printf 'I\tbroforce-wine-steam\t\tbroforce-steam broforce-gog broforce-wine-gog\n'; } | select_games $((1000 * GB)) $((2000 * GB)))
+  grep -qx 'replace broforce-wine-steam broforce-steam' <<<"${out}" || fail "the swap game replaces a declared alternative (got: ${out})"
+  out=$({ broforce; printf 'I\tbroforce-gog\tbroforce\tbroforce-steam broforce-wine-gog\n'; } | select_games $((GB / 4)) $((1 * GB)))
+  grep -qx 'keep broforce-gog' <<<"${out}" && ! grep -q '^replace\|^install' <<<"${out}" \
+    || fail "without room for the swap game the installed copy stays (got: ${out})"
+  out=$({ broforce; printf 'I\tbroforce-steam\tbroforce\tbroforce-gog\n'; } | select_games $((1000 * GB)) $((2000 * GB)))
+  grep -qx 'keep broforce-steam' <<<"${out}" && ! grep -q '^replace\|^install' <<<"${out}" || fail "an installed swap game just stays (got: ${out})"
+  # Trine's Windows build: wins on a fresh machine and replaces an installed
+  # native copy.
+  trine() {
+    printf 'R\t%s\t%s\t%s\t%s\t%s\n' \
+      trine-gog $GB trine trine-wine-gog gamelaunch \
+      trine-wine-gog $GB '' trine-gog 'gamelaunch umu-launcher'
+  }
+  out=$(trine | select_games $((1000 * GB)) $((2000 * GB)))
+  [[ $(awk '$1 == "install" { print $2 }' <<<"${out}") == trine-wine-gog ]] || fail "a preferred Windows build wins on Linux (got: ${out})"
+  out=$({ trine; printf 'I\ttrine-gog\ttrine\ttrine-wine-gog\n'; } | select_games $((1000 * GB)) $((2000 * GB)))
+  grep -qx 'replace trine-gog trine-wine-gog' <<<"${out}" && ! grep -q '^keep' <<<"${out}" \
+    || fail "the Windows build of Trine replaces an installed native copy (got: ${out})"
+  # A preferred game outside the swap list leaves an installed copy alone.
+  out=$({ trine; printf 'I\ttrine-gog\ttrine\ttrine-wine-gog\n'; } \
+    | awk -v prefer=trine-wine-gog -v swap= -v avail=$((1000 * GB)) -v total=$((2000 * GB)) -v reserve=20 -f "${SELECT}")
+  grep -qx 'keep trine-gog' <<<"${out}" && ! grep -q '^replace\|^install' <<<"${out}" \
+    || fail "without swap an installed copy stays (got: ${out})"
 
   # A Steam copy the repository no longer publishes still counts as installed.
   out=$(printf 'R\twreckfest-wine-gog\t%s\t\t\t\nI\twreckfest-wine-steam\t\t\n' $((30 * GB)) \
@@ -270,6 +326,19 @@ test_batches() {
       GAMES_SIZE=([e]=$((GB / 2)) [f]=$((GB / 2)) [g]=$((GB / 2)))
       install_games
       [[ $(grep -v clear "${log}" | tr '\n' '|') == 'e f|g|' ]] || fail "${script}: batches stay within half the reserve (got: $(tr '\n' '|' <"${log}"))"
+
+      # A swap game removes what it replaces right before its transaction; if
+      # that removal fails, it is not installed.
+      : >"${log}"
+      games_remove_cmd() { printf 'remove %s\n' "$*" >>"${log}"; [[ " $* " != *' stuck '* ]]; }
+      GAMES_SPACE="0 0 0 $((500 * GB))"
+      GAMES_INSTALL=(h new-a new-b)
+      GAMES_SIZE=([h]=$GB [new-a]=$GB [new-b]=$GB)
+      GAMES_REPLACES=([new-a]=old-a [new-b]=stuck)
+      install_games
+      [[ $(grep -v clear "${log}" | tr '\n' '|') == 'remove old-a|remove stuck|h new-a|' ]] \
+        || fail "${script}: replaced games are removed first (got: $(tr '\n' '|' <"${log}"))"
+      [[ " ${GAMES_FAILED[*]} " == ' new-b ' ]] || fail "${script}: a game whose old copy stays fails (got: ${GAMES_FAILED[*]})"
     )
   done
 }

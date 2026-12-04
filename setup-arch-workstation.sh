@@ -126,6 +126,18 @@ GAME_PACKAGES_TOGGLE=/usr/local/libexec/game-packages-repo
 # GAMES_RESERVE_PERCENT of the filesystem holding GAMES_TARGET free.
 SELECT_GAMES_AWK=${SCRIPT_DIR}/lib/select-games.awk
 GAMES_EXCLUDE='(balun|carryout|crossdock|switchworks|transom|tributary)(-bin)?|netatalk-appletalk|owntone-server|geysermc-bin|knockoutcity-server|agelanserver(-companion)?-bin|gamelaunch|gbe-fork-bin|xlln-bin|wine-ipv6only|umu-launcher|steamcmd|gconf|gtk2|openssl-1[.]0|xf86miscproto|lib[a-z0-9_.+-]*'
+# Games whose build wins over the usual GOG-first order (whole names), because
+# it is the one that plays over the LAN with the other PCs: broforce-steam has
+# Goldberg and a fix for its join race (GOG's Broforce has no offline LAN
+# play); Serious Sam 2 and Trine 1-3 take their Windows builds, which Windows
+# PCs run too (the native Linux ports are other versions). An installed copy
+# from another source is kept, except for the GAMES_SWAP games.
+GAMES_PREFER='broforce-steam|serioussam2-wine-steam|trine-wine-gog|trine2-wine-gog|trine3-wine-gog'
+# GAMES_PREFER games that replace an installed alternative of theirs (removed
+# right before the preferred one installs): all of them, so every PC ends up on
+# the build that plays with the others. Saves from a replaced native Serious
+# Sam 2 or Trine stay in the home directory but aren't moved to the Wine build.
+GAMES_SWAP='broforce-steam|serioussam2-wine-steam|trine-wine-gog|trine2-wine-gog|trine3-wine-gog'
 # The games profile takes the games under GAMES_SPLIT_BYTES of installed size,
 # big-games the ones at or over it (with their other sources, DLC and
 # engines; see lib/select-games.awk).
@@ -1268,12 +1280,15 @@ games_side_plan() {
 # command's output against the free space of GAMES_TARGET's filesystem and
 # fills GAMES_KEEP, GAMES_INSTALL (dependency order), GAMES_NEEDS (per game,
 # the games in GAMES_INSTALL it depends on), GAMES_SKIP ("name reason") and
-# GAMES_SPACE ("need avail total kept-free" in bytes).
+# GAMES_SPACE ("need avail total kept-free" in bytes), GAMES_REPLACED ("old new":
+# installed games that a GAMES_SWAP game replaces) and GAMES_REPLACES (per new
+# game, the installed games it replaces).
 GAMES_KEEP=()
+GAMES_REPLACED=()
 GAMES_INSTALL=()
 GAMES_SKIP=()
 GAMES_SPACE=
-declare -A GAMES_NEEDS=() GAMES_SIZE=()
+declare -A GAMES_NEEDS=() GAMES_SIZE=() GAMES_REPLACES=()
 select_games() {
   local df_line total avail records output kind name rest
   df_line=$(df -B1 --output=size,avail -- "$(games_target_dir)" | tail -n 1) \
@@ -1281,14 +1296,19 @@ select_games() {
   read -r total avail <<<"${df_line}"
   records=$("$@") || die "could not read the game-packages metadata"
   grep -q '^R' <<<"${records}" || die "the game-packages metadata lists no packages"
-  output=$(awk -v exclude="${GAMES_EXCLUDE}" -v avail="${avail}" -v total="${total}" \
+  output=$(awk -v exclude="${GAMES_EXCLUDE}" -v prefer="${GAMES_PREFER}" -v swap="${GAMES_SWAP}" -v avail="${avail}" -v total="${total}" \
     -v split_at="${GAMES_SPLIT_BYTES}" -v side="$(games_side)" \
     -v reserve="${GAMES_RESERVE_PERCENT}" -f "${SELECT_GAMES_AWK}" <<<"${records}") \
     || die "could not select the games from the game-packages repository"
   GAMES_KEEP=() GAMES_INSTALL=() GAMES_SKIP=() GAMES_SPACE='' GAMES_NEEDS=() GAMES_SIZE=()
+  GAMES_REPLACED=() GAMES_REPLACES=()
   while read -r kind name rest; do
     case ${kind} in
       keep) GAMES_KEEP+=("${name}") ;;
+      replace)
+        GAMES_REPLACED+=("${name} ${rest}")
+        GAMES_REPLACES["${rest}"]+="${GAMES_REPLACES[${rest}]:+ }${name}"
+        ;;
       install)
         GAMES_INSTALL+=("${name}")
         read -r GAMES_SIZE["${name}"] GAMES_NEEDS["${name}"] <<<"${rest}"
@@ -1336,7 +1356,8 @@ print_games_plan() {
   printf 'PLAN: Steam client from [multilib], if missing: %s\n' "$(games_steam_pkgs | paste -sd ' ')"
   printf 'PLAN: every game game-packages publishes except tools, servers, libraries and runtimes (%s)\n' "${GAMES_EXCLUDE}"
   printf '      %s,\n' "$(games_side_plan)"
-  printf '      one alternative per game (installed first, then GOG, Steam, other sources), dropping the largest\n'
+  printf '      one alternative per game (installed first, then %s, GOG, Steam, other sources;\n' "${GAMES_PREFER}"
+  printf '      %s replaces an installed alternative), dropping the largest\n' "${GAMES_SWAP}"
   printf '      until at least %s%% of the %s filesystem stays free; installed in transactions of up to\n' "${GAMES_RESERVE_PERCENT}" "${GAMES_TARGET}"
   printf '      %s GiB (a larger game alone) through a download cache on that filesystem, emptied after each\n' "$(( GAMES_BATCH_BYTES / 1024 / 1024 / 1024 ))"
   printf 'PLAN: firewalld policy %s opening the game services and Steam streaming to the workstation-lan sources\n' "${GAMES_FIREWALL_POLICY}"
@@ -1422,6 +1443,7 @@ run_games_check() {
   else
     select_games game_records_arch "${sync_db}"
     for name in "${GAMES_KEEP[@]}"; do report CURRENT "game ${name}"; done
+    for name in "${GAMES_REPLACED[@]}"; do report DRIFT "game ${name%% *}: installed; ${name#* } replaces it"; done
     for name in "${GAMES_INSTALL[@]}"; do report DRIFT "game ${name}: not installed"; done
     for name in "${GAMES_SKIP[@]}"; do report NOTE "game ${name%% *}: skipped, ${name#* }"; done
     report NOTE "space: $(games_space_summary)"
@@ -1484,6 +1506,30 @@ games_needs_failed() {
   return 1
 }
 
+# games_remove_replaced <name>...: removes the installed games that the named
+# games replace (GAMES_REPLACES) and leaves in GAMES_READY the names that can
+# install now; a game whose old copy can't be removed would conflict, so it
+# fails.
+GAMES_READY=()
+games_remove_replaced() {
+  local name
+  local -a gone
+  GAMES_READY=()
+  for name in "$@"; do
+    read -r -a gone <<<"${GAMES_REPLACES[${name}]:-}"
+    if (( ${#gone[@]} )); then
+      note "replacing ${gone[*]} with ${name}"
+      if ! games_remove_cmd "${gone[@]}"; then
+        warn "${name}: could not remove ${gone[*]}, which it replaces; not installed"
+        GAMES_FAILED+=("${name}")
+        continue
+      fi
+      unset 'GAMES_REPLACES[${name}]'
+    fi
+    GAMES_READY+=("${name}")
+  done
+}
+
 install_games_batch() {
   local -a ready=()
   local name need
@@ -1495,6 +1541,9 @@ install_games_batch() {
       ready+=("${name}")
     fi
   done
+  (( ${#ready[@]} )) || return 0
+  games_remove_replaced "${ready[@]}"
+  ready=("${GAMES_READY[@]}")
   (( ${#ready[@]} )) || return 0
   note "transaction: ${ready[*]}"
   if games_install_cmd "${ready[@]}"; then
@@ -1527,6 +1576,12 @@ install_games_batch() {
     fi
     games_clear_cache
   done
+}
+
+# games_remove_cmd <name>...: removes installed games that a GAMES_SWAP game
+# replaces (their dependencies stay for the replacement).
+games_remove_cmd() {
+  sudo pacman -R --noconfirm -- "$@"
 }
 
 # games_install_cmd <name>...: one pacman transaction, repository-qualified
@@ -1661,6 +1716,7 @@ run_games_apply() {
   log "Selecting games"
   select_games game_records_arch "${sync_db}"
   note "${#GAMES_KEEP[@]} installed, ${#GAMES_INSTALL[@]} to install, ${#GAMES_SKIP[@]} skipped"
+  for name in "${GAMES_REPLACED[@]}"; do note "replacing ${name%% *} with ${name#* }"; done
   note "$(games_space_summary)"
   for name in "${GAMES_SKIP[@]}"; do note "skipped ${name%% *}: ${name#* }"; done
 

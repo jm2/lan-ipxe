@@ -13,6 +13,10 @@
 # Variables:
 #   exclude  ERE matching whole names that are not games (tools, servers,
 #            libraries and runtimes; the games pull in what they need)
+#   prefer   ERE matching whole names that win over every other source of
+#            their game (the build that plays over the LAN with the others)
+#   swap     ERE matching whole names (also in `prefer`) that replace an
+#            installed alternative instead of deferring to it
 #   avail    free bytes on the filesystem the games install to (/opt)
 #   total    size in bytes of that filesystem
 #   reserve  percent of total that must stay free once everything installed
@@ -29,10 +33,13 @@
 #     and so is a <game>-dlcN named after a big <game> (GooGet packages declare
 #     no dependencies), so a game and its add-ons always land in the same
 #     profile.
-#   - Installed candidates are kept, so earlier choices win.
+#   - Installed candidates are kept, so earlier choices win, except that a
+#     `swap` package replaces the installed alternatives of its game (removed
+#     right before it installs). If it ends up not installing, they stay.
 #   - Alternatives of one game (declared conflicts or provides, or names
 #     that differ only in a trailing -gog/-steam/-archiveorg/-revoltio/-hib
-#     source) resolve to GOG first, then Steam, then any other source.
+#     source) resolve to a `prefer` match first, then GOG, then Steam, then
+#     any other source.
 #   - A candidate conflicting with any installed package, or another source
 #     of a game installed from a source the repository no longer publishes,
 #     is skipped.
@@ -45,6 +52,7 @@
 #
 # Output, one line each, installs in dependency order (providers first):
 #   keep <name>
+#   replace <installed name> <name of the new package that replaces it>
 #   install <name> <size> [<new package it depends on>...]
 #   skip <name> <reason>
 #   space <bytes needed> <avail> <total> <bytes kept free>
@@ -82,6 +90,7 @@ function overlap(a, b,   parts, k, m) {
 }
 
 function source_rank(n) {
+  if (prefer != "" && n ~ ("^(" prefer ")$")) return -1
   if (n ~ /(^|-)gog(-|$)/) return 0
   if (n ~ /(^|-)steam(-|$)/) return 1
   return 2
@@ -187,6 +196,37 @@ function mark_big(   i, j, k, m, n, o, d, deps, changed, anyprov, allbig, base) 
   } while (changed)
 }
 
+function swapping(n) {
+  return swap != "" && n ~ ("^(" swap ")$")
+}
+
+# installed_alternative <candidate> <installed>: the installed package is
+# another source of the candidate's game, or conflicts with it.
+function installed_alternative(n, o) {
+  if (overlap(rconf[n], iprov[o]) || overlap(iconf[o], rprov[n])) return 1
+  return game_key(n) != n && game_key(o) == game_key(n)
+}
+
+# restore_replaced: an installed package whose replacement was dropped stays
+# installed after all, so it is kept again, and a new package conflicting
+# with it is dropped.
+function restore_replaced(   o, n, changed) {
+  do {
+    changed = 0
+    for (o in replaced) {
+      if (replaced[o] in fresh) continue
+      delete replaced[o]
+      if (o in cand) chosen[o] = 1
+      for (n in fresh) {
+        if (!installed_alternative(n, o)) continue
+        reason[n] = "alternative to installed " o
+        delete fresh[n]; delete chosen[n]; changed = 1
+      }
+    }
+    if (changed) close_deps()
+  } while (changed)
+}
+
 function need_bytes(   n, sum) {
   sum = 0
   for (n in fresh) sum += rsize[n]
@@ -202,6 +242,16 @@ END {
     if (side == "big" && !(n in isbig)) continue
     cand[n] = 1
     if (n in inst) chosen[n] = 1
+  }
+
+  # A swap package replaces the installed alternatives of its game.
+  for (i = 1; i <= nr; i++) {
+    n = rname[i]
+    if (!(n in cand) || (n in inst) || !swapping(n)) continue
+    for (j = 1; j <= ni; j++) {
+      o = iname[j]
+      if (o != n && installed_alternative(n, o)) { replaced[o] = n; delete chosen[o] }
+    }
   }
 
   # Candidates still to install, best source first (insertion sort: POSIX awk
@@ -220,6 +270,7 @@ END {
     why = ""
     for (j = 1; j <= ni && why == ""; j++) {
       o = iname[j]
+      if (o in replaced) continue
       if (overlap(rconf[n], iprov[o]) || overlap(iconf[o], rprov[n])) why = "conflicts with installed " o
       else if (game_key(n) != n && game_key(o) == game_key(n)) why = "alternative to installed " o
     }
@@ -232,6 +283,7 @@ END {
     fresh[n] = 1
   }
   close_deps()
+  restore_replaced()
 
   reserve_bytes = total * reserve / 100
   while (avail - need_bytes() < reserve_bytes) {
@@ -241,9 +293,11 @@ END {
     reason[big] = "would leave less than " reserve "% of the disk free"
     delete fresh[big]; delete chosen[big]
     close_deps()
+    restore_replaced()
   }
 
-  for (i = 1; i <= nr; i++) if ((rname[i] in cand) && (rname[i] in inst)) print "keep " rname[i]
+  for (i = 1; i <= nr; i++) if ((rname[i] in cand) && (rname[i] in inst) && !(rname[i] in replaced)) print "keep " rname[i]
+  for (j = 1; j <= ni; j++) if (iname[j] in replaced) print "replace " iname[j] " " replaced[iname[j]]
 
   # Providers first: emit a package once every chosen package it depends on
   # has been emitted (cycles, if any, fall through in source order).
