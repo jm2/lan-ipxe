@@ -326,7 +326,11 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   Goldberg player name to the computer's host name, as gamelaunch does on Linux. The largest games are left out until at least 20% of the
   filesystem holding `/opt` (Program Files on Windows) stays free afterwards: a
   ballpark from the packages' installed sizes (download size × 1.25 on Windows,
-  whose GooGet index has none). On Linux, games install in transactions of up to
+  whose GooGet index has none). `--keep-free PERCENT` (`-KeepFree PERCENT` on
+  Windows) changes the 20% to any whole percentage from 0 to 99, for games and
+  big-games only; 0 or 1 lets the games fill nearly the whole drive. A game that
+  still doesn't fit is left out as before, and on Linux a smaller reserve also
+  means smaller transactions (at 0, one game each). On Linux, games install in transactions of up to
   16 GiB of consecutive games (a larger game alone; a failed batch is retried one
   game at a time) with sudo kept alive throughout; on Windows each is a separate
   googet install. Downloaded packages are not kept, so the disk never holds the whole
@@ -339,7 +343,7 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   of a big GOG game), its DLC (by dependency, or by a `<game>-dlcN` name, since GooGet
   packages declare no dependencies), and engines whose data only it provides. That way a game and its
   add-ons always land in the same profile, and the two profiles never install the same game.
-  It does the same repository setup, source order, 20%-free rule, firewall policy and Games
+  It does the same repository setup, source order, 20%-free rule (and `--keep-free`), firewall policy and Games
   folder as games. Windows estimates installed size as download size × 1.25.
 - `--profile games-repo` (Arch, Fedora, Windows): also a profile of its own. It does
   only the games profile's setup: the game-packages repository and its pinned key

@@ -527,7 +527,7 @@ die()  { printf '\033[1;31m==> ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<USAGE
 Usage: ${0##*/} [--profile core|full|games|big-games|games-repo] [--check | --dry-run] [--no-upgrade]
-       [--wazuh-manager HOST]
+       [--wazuh-manager HOST] [--keep-free PERCENT]
        ${0##*/} -h|--help
 
 Idempotent Arch Linux workstation setup: official + AUR package sets, the
@@ -545,6 +545,11 @@ safe to re-run at any time.
                    only games under $(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 )) GiB installed
   --profile big-games
                    the games profile for the games of $(( GAMES_SPLIT_BYTES / 1024 / 1024 / 1024 )) GiB installed or more
+  --keep-free PERCENT
+                   games and big-games: keep PERCENT (0-99) of the ${GAMES_TARGET}
+                   filesystem free instead of ${GAMES_RESERVE_PERCENT}%. 0 or 1 lets the games
+                   fill nearly all of it; pacman still refuses a game that does
+                   not fit, and a smaller reserve means smaller transactions
   --profile games-repo
                    on its own: only the repository setup of the games profile
                    ([multilib], game-packages, pacman -Syu); installs no games
@@ -568,6 +573,7 @@ USAGE
 PROFILE=core
 MODE=apply
 NO_UPGRADE=0
+GAMES_KEEP_FREE=
 while (( $# )); do
   case $1 in
     -h|--help) usage; exit 0 ;;
@@ -589,10 +595,21 @@ while (( $# )); do
       WAZUH_MANAGER=$2
       shift
       ;;
+    --keep-free)
+      (( $# >= 2 )) || { usage >&2; die "--keep-free requires a percentage from 0 to 99"; }
+      [[ $2 =~ ^[0-9]{1,2}$ ]] || { usage >&2; die "--keep-free takes a whole percentage from 0 to 99: $2"; }
+      GAMES_KEEP_FREE=$(( 10#$2 ))
+      shift
+      ;;
     *) usage >&2; die "Unknown option: $1" ;;
   esac
   shift
 done
+if [[ -n ${GAMES_KEEP_FREE} ]]; then
+  [[ ${PROFILE} == games || ${PROFILE} == big-games ]] \
+    || { usage >&2; die "--keep-free applies to the games and big-games profiles"; }
+  GAMES_RESERVE_PERCENT=${GAMES_KEEP_FREE}
+fi
 if [[ -n ${WAZUH_MANAGER} && ! ${WAZUH_MANAGER} =~ ^[A-Za-z0-9._:-]+$ ]]; then
   die "--wazuh-manager must be a host name or address: ${WAZUH_MANAGER}"
 fi

@@ -38,9 +38,10 @@ fedora_split=$(sed -n 's/^GAMES_SPLIT_BYTES=\(.*\)$/\1/p' "${REPO_ROOT}/setup-fe
   || fail 'the Arch and Fedora scripts must share one 50 GiB GAMES_SPLIT_BYTES'
 
 # select <avail> <total> [small|big] < records: run the selector with a 20%
-# reserve and, with a side, the 50 GiB split.
+# reserve (RESERVE overrides it, as --keep-free does) and, with a side, the
+# 50 GiB split.
 select_games() {
-  awk -v exclude="${arch_exclude}" -v prefer="${arch_prefer}" -v swap="${arch_swap}" -v avail="$1" -v total="$2" -v reserve=20 \
+  awk -v exclude="${arch_exclude}" -v prefer="${arch_prefer}" -v swap="${arch_swap}" -v avail="$1" -v total="$2" -v reserve="${RESERVE:-20}" \
     -v split_at=$(( 50 * 1024 * 1024 * 1024 )) -v side="${3:-}" -f "${SELECT}"
 }
 
@@ -101,6 +102,28 @@ test_split() {
   # Together the two sides install what an unsplit run does.
   [[ $(sort <<<"${small}"$'\n'"${big}" | sed '/^$/d') == "${all}" ]] \
     || fail 'games and big-games together cover every game exactly once'
+}
+
+# --keep-free: the reserve the largest games are dropped for. 39 GiB of games
+# on a 50 GiB filesystem with 40 GiB free: 20% (10 GiB) fits two of them, 1%
+# (0.5 GiB) and 0% all three; with 0% they must still fit the free space.
+test_keep_free() {
+  local out
+  keep_free_records() {
+    printf 'R\t%s\t%s\t\t\t\n' game-one $((15 * GB)) game-two $((15 * GB)) game-three $((9 * GB))
+  }
+  out=$(keep_free_records | select_games $((40 * GB)) $((50 * GB)))
+  [[ $(grep -c '^install ' <<<"${out}") == 2 ]] && grep -q '^skip .* would leave less than 20% of the disk free' <<<"${out}" \
+    || fail "a 20% reserve drops the largest game (got: ${out})"
+  out=$(keep_free_records | RESERVE=1 select_games $((40 * GB)) $((50 * GB)))
+  [[ $(grep -c '^install ' <<<"${out}") == 3 ]] && grep -q "^space $((39 * GB)) $((40 * GB)) $((50 * GB)) $((GB / 2))\$" <<<"${out}" \
+    || fail "--keep-free 1 installs all three and keeps 0.5 GiB free (got: ${out})"
+  out=$(keep_free_records | RESERVE=0 select_games $((40 * GB)) $((50 * GB)))
+  [[ $(grep -c '^install ' <<<"${out}") == 3 ]] && grep -q ' 0$' <<<"$(grep '^space ' <<<"${out}")" \
+    || fail "--keep-free 0 installs all three (got: ${out})"
+  out=$(keep_free_records | RESERVE=0 select_games $((38 * GB)) $((50 * GB)))
+  [[ $(grep -c '^install ' <<<"${out}") == 2 ]] && grep -q '^skip .* would leave less than 0% of the disk free' <<<"${out}" \
+    || fail "--keep-free 0 still keeps the games within the free space (got: ${out})"
 }
 
 test_selector() {
@@ -326,6 +349,11 @@ test_batches() {
       GAMES_SIZE=([e]=$((GB / 2)) [f]=$((GB / 2)) [g]=$((GB / 2)))
       install_games
       [[ $(grep -v clear "${log}" | tr '\n' '|') == 'e f|g|' ]] || fail "${script}: batches stay within half the reserve (got: $(tr '\n' '|' <"${log}"))"
+      # --keep-free 0 leaves no room for a batch's downloads: one game each.
+      : >"${log}"
+      GAMES_SPACE="0 0 0 0"
+      install_games
+      [[ $(grep -v clear "${log}" | tr '\n' '|') == 'e|f|g|' ]] || fail "${script}: no reserve installs one game per transaction (got: $(tr '\n' '|' <"${log}"))"
 
       # A swap game removes what it replaces right before its transaction; if
       # that removal fails, it is not installed.
@@ -576,6 +604,22 @@ test_dry_runs() {
     ! grep -Eqi 'GOG, Steam|Steam client|/opt filesystem|stop unless|rustup|antigravity|clamav' <<<"${out}" \
       || fail "${script} games-repo dry run goes beyond the repository setup"
   done
+  # --keep-free: 0-99 for the games and big-games profiles only.
+  local args rc err
+  for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
+    bash "${REPO_ROOT}/${script}" --help | grep -Fq -- '--keep-free PERCENT' || fail "${script} --help documents --keep-free"
+    grep -q '1% of the /opt filesystem' <<<"$(bash "${REPO_ROOT}/${script}" --profile games --keep-free 1 --dry-run)" \
+      || fail "${script} games --keep-free 1 dry run states the reserve"
+    grep -q '0% of the /opt filesystem' <<<"$(bash "${REPO_ROOT}/${script}" --profile big-games --keep-free 0 --dry-run)" \
+      || fail "${script} big-games --keep-free 0 dry run states the reserve"
+    for args in '--profile games --keep-free' '--profile games --keep-free 100' '--profile games --keep-free -1' \
+                '--profile games --keep-free five' '--keep-free 5' '--profile full --keep-free 5' '--profile games-repo --keep-free 5'; do
+      rc=0
+      # shellcheck disable=SC2086 # deliberate word splitting of the case
+      err=$(bash "${REPO_ROOT}/${script}" ${args} --dry-run 2>&1 >/dev/null) || rc=$?
+      [[ ${rc} == 1 && ${err} == *Usage:* ]] || fail "${script} ${args}: exited ${rc}, expected 1 with usage"
+    done
+  done
   out=$(bash "${REPO_ROOT}/setup-arch-workstation.sh" --profile games-repo --dry-run --no-upgrade)
   grep -q 'no pacman -Syu (--no-upgrade)' <<<"${out}" || fail 'Arch games-repo --no-upgrade still syncs'
   bash "${REPO_ROOT}/setup-fedora-workstation.sh" --profile bogus --dry-run >/dev/null 2>&1 \
@@ -584,6 +628,7 @@ test_dry_runs() {
 }
 
 test_selector
+test_keep_free
 test_split
 test_arch_records
 test_fedora_records

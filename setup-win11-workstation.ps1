@@ -104,6 +104,11 @@ game under 50 GiB in the LAN game-packages repo that fits. Big-games is the same
 games of 50 GiB or more. Games-repo runs on its own too: the same GooGet and
 repo setup, without installing any games.
 
+.PARAMETER KeepFree
+games and big-games only: keep this percentage (0-99) of the Program Files
+drive free instead of the default 20. 0 or 1 lets the games fill nearly all
+of it; a game GooGet cannot fit still fails on its own.
+
 .PARAMETER Check
 Read-only state check: report CURRENT/DRIFT for OpenSSH, Hyper-V (with
 -HyperV), every package in the profile, legacy packages, the native CLIs,
@@ -141,6 +146,9 @@ powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile 
 powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile big-games
 
 .EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile games -KeepFree 1
+
+.EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1 -Profile games-repo
 #>
 [CmdletBinding()]
@@ -149,6 +157,10 @@ param(
     [Alias('Profile')]
     [ValidateSet('core', 'full', 'games', 'big-games', 'games-repo')]
     [string]$WorkstationProfile = 'core',
+
+    # games and big-games: the percentage of the drive to keep free.
+    [ValidateRange(0, 99)]
+    [int]$KeepFree,
 
     [switch]$Check,
 
@@ -399,7 +411,7 @@ $GooGetRetiredRepos = @(
 # The games profile (standalone): every game the game-packages GooGet repo
 # publishes except these whole names (jm2 tools and helpers), one source per
 # game (GOG, then Steam, then any other), keeping $GamesReservePercent of the
-# Program Files drive free. GooGet's index carries no installed sizes, so a
+# Program Files drive free (-KeepFree overrides it, 0-99). GooGet's index carries no installed sizes, so a
 # game's .goo download size times $GamesSizeFactor stands in (installed vs.
 # download ran 1.0-2.1x across the repo's games in 2026-11).
 $GamesExcludePattern = '^(balun|carryout|crossdock|switchworks|transom|tributary|gbe-hostname)$'
@@ -3562,6 +3574,12 @@ function Write-State {
 #--- Preflight --------------------------------------------------------------
 if ($Check -and $DryRun) {
     throw 'Choose one preview mode: -Check or -DryRun.'
+}
+if ($PSBoundParameters.ContainsKey('KeepFree')) {
+    if ($WorkstationProfile -notin 'games', 'big-games') {
+        throw '-KeepFree applies to the games and big-games profiles.'
+    }
+    $GamesReservePercent = $KeepFree
 }
 $mode = if ($DryRun) { 'dry-run' } elseif ($Check) { 'check' } else { 'apply' }
 if ($WorkstationProfile -eq 'full') {

@@ -108,6 +108,16 @@ Assert-True $threw 'invalid -Profile is rejected'
 $threw = $false
 try { & $ScriptPath -Check -DryRun 6>$null } catch { $threw = $_.Exception.Message -match 'one preview mode' }
 Assert-True $threw '-Check and -DryRun are mutually exclusive'
+foreach ($bad in @(100, -1)) {
+    $threw = $false
+    try { & $ScriptPath -Profile games -KeepFree $bad -DryRun 6>$null } catch { $threw = $true }
+    Assert-True $threw "-KeepFree $bad is rejected"
+}
+foreach ($profileName in @('core', 'full', 'games-repo')) {
+    $threw = $false
+    try { & $ScriptPath -Profile $profileName -KeepFree 5 -DryRun 6>$null } catch { $threw = $_.Exception.Message -match 'games and big-games profiles' }
+    Assert-True $threw "-KeepFree is rejected for $profileName"
+}
 Write-Output 'PARAMETER VALIDATION PASSED'
 
 # --- Dry run is offline and read-only ----------------------------------------
@@ -163,6 +173,14 @@ try {
     Assert-True ($text -match 'Steam client from WinGet: Valve\.Steam') 'games dry run installs the Steam client'
     foreach ($id in @('Rustlang.Rustup', 'Google.Chrome', 'Hyper-V', 'OpenSSH')) {
         Assert-True ($text.IndexOf($id) -lt 0) "games dry run leaves out $id"
+    }
+    foreach ($case in @(@('games', 1), @('big-games', 0))) {
+        $script:Calls = @()
+        $global:LASTEXITCODE = 99
+        $output = @(& $ScriptPath -Profile $case[0] -KeepFree $case[1] -DryRun 6>&1 | ForEach-Object { [string]$_ })
+        $text = $output -join "`n"
+        Assert-True ($LASTEXITCODE -eq 0 -and $script:Calls.Count -eq 0) "$($case[0]) -KeepFree $($case[1]) dry run exits 0 offline"
+        Assert-True ($text -match "least $($case[1])% of the Program Files drive stays free") "$($case[0]) -KeepFree $($case[1]) dry run keeps $($case[1])% free"
     }
     $script:Calls = @()
     $global:LASTEXITCODE = 99
@@ -273,6 +291,16 @@ Assert-True (($sel.Skip | Where-Object Name -eq 'wreckfest-steam').Reason -match
 Assert-True ((40GB - $sel.Need) -ge $sel.Reserve) 'the selection leaves the reserve free'
 $sel = Select-GamePackage -Packages $catalog -Installed @() -Available 1GB -Total 100GB -ReservePercent 20 -ExcludePattern $GamesExcludePattern
 Assert-True ($sel.Install.Count -eq 0) 'nothing installs when the reserve is already used up'
+$keepFreeGames = @((Get-TestGame 'game-one' 15GB), (Get-TestGame 'game-two' 15GB), (Get-TestGame 'game-three' 9GB))
+$sel = Select-GamePackage -Packages $keepFreeGames -Installed @() -Available 40GB -Total 50GB -ReservePercent 20
+Assert-True ($sel.Install.Count -eq 2 -and $sel.Skip[0].Reason -eq 'would leave less than 20% of the disk free') 'the default 20% reserve drops a 15 GiB game'
+foreach ($percent in @(1, 0)) {
+    $sel = Select-GamePackage -Packages $keepFreeGames -Installed @() -Available 40GB -Total 50GB -ReservePercent $percent
+    Assert-True ($sel.Install.Count -eq 3 -and $sel.Reserve -eq (50GB * $percent / 100)) "a $percent% reserve fits all three games"
+}
+$sel = Select-GamePackage -Packages $keepFreeGames -Installed @() -Available 38GB -Total 50GB -ReservePercent 0
+Assert-True ($sel.Install.Count -eq 2 -and $sel.Skip[0].Reason -eq 'would leave less than 0% of the disk free') 'a 0% reserve still drops a game that does not fit'
+Assert-True ($scriptText -match '\[ValidateRange\(0, 99\)\]\s*\[int\]\$KeepFree') '-KeepFree takes 0 to 99'
 $sel = Select-GamePackage -Packages @((Get-TestGame 'cro-mag-rally-net-bin' 100MB @('cro-mag-rally') @('cro-mag-rally-net'))) -Installed @('cro-mag-rally-net') -Available 1TB -Total 2TB -ReservePercent 20
 Assert-True ($sel.Install.Count -eq 0 -and $sel.Skip[0].Reason -match 'conflicts with installed cro-mag-rally-net') 'a conflict with an installed non-repo package skips the game'
 $sel = Select-GamePackage -Packages @((Get-TestGame 'wreckfest-gog' 30GB)) -Installed @('wreckfest-steam') -Available 1TB -Total 2TB -ReservePercent 20
