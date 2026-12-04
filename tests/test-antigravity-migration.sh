@@ -125,7 +125,7 @@ test_arch_retired_package_removal() (
   local removals=0
   pacman() {
     [[ $1 == -Q ]] || return 97
-    [[ -n ${pkg_state[$2]:-} ]]
+    [[ -n ${pkg_state[$2]:-} ]] && printf '%s 1.0-1\n' "$2"
   }
   sudo() {
     [[ $* == 'pacman -Rns --noconfirm claude-code openai-codex' ]] \
@@ -165,8 +165,8 @@ test_arch_openjdk_transition() (
     || fail 'Arch official package set omits jdk-openjdk'
   pacman() {
     case "$*" in
-      '-Q jre-openjdk') (( jre_installed == 1 )) ;;
-      '-Q jdk-openjdk') (( jdk_installed == 1 )) ;;
+      '-Q jre-openjdk') (( jre_installed == 1 )) && printf 'jre-openjdk 25-1\n' ;;
+      '-Q jdk-openjdk') (( jdk_installed == 1 )) && printf 'jdk-openjdk 25-1\n' ;;
       *) return 97 ;;
     esac
   }
@@ -210,6 +210,13 @@ test_arch_openjdk_transition_noop() (
   }
   sudo() { fail 'OpenJDK transition mutated a host without the legacy JRE'; }
   transition_openjdk_runtime_arch
+  # A package that only provides jre-openjdk (pacman -Q answers with it) is
+  # not the legacy JRE.
+  pacman() {
+    [[ $* == '-Q jre-openjdk' ]] || return 97
+    printf 'jdk-openjdk 25-1\n'
+  }
+  transition_openjdk_runtime_arch
 )
 
 test_arch_legacy_purge() (
@@ -217,7 +224,7 @@ test_arch_legacy_purge() (
   local ide_installed=1 remove_calls=0
   pacman() {
     [[ $1 == -Q && $2 == antigravity-ide ]] || return 97
-    (( ide_installed == 1 ))
+    (( ide_installed == 1 )) && printf 'antigravity-ide 1.0-1\n'
   }
   sudo() {
     [[ $1 == pacman ]] || fail 'legacy IDE purge did not invoke pacman through sudo'
@@ -296,7 +303,7 @@ test_arch_verify_rejection() {
     pacman() {
       [[ $1 == -Q ]] || return 97
       case ${scenario}:$2 in
-        aur-package:antigravity|legacy-ide:antigravity-ide|rpm-claude:claude-code) return 0 ;;
+        aur-package:antigravity|legacy-ide:antigravity-ide|rpm-claude:claude-code) printf '%s 1.0-1\n' "$2"; return 0 ;;
       esac
       return 1
     }
@@ -1173,7 +1180,7 @@ test_arch_opencode_purge() (
   native_opencode_fixture "${home}"
   pacman() {
     [[ $1 == -Q ]] || return 97
-    [[ -n ${pkg_state[$2]:-} ]]
+    [[ -n ${pkg_state[$2]:-} ]] && printf '%s 1.0-1\n' "$2"
   }
   sudo() {
     [[ $* == 'pacman -Rns --noconfirm opencode opencode-desktop-bin' ]] \

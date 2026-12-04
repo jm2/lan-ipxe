@@ -318,7 +318,19 @@ test_rust_transition() (
   load_helpers
   local calls=${TEST_ROOT}/rust-calls installed=' rust rust-src '
   : >"${calls}"
-  pacman() { [[ $1 == -Q ]] && [[ ${installed} == *" $2 "* ]]; }
+  # pacman -Q also answers for a package that only provides the name, as
+  # rustup provides rust, rust-src, rust-musl, rust-wasm, lib32-rust-libs and
+  # rust-analyzer.
+  pacman() {
+    [[ $1 == -Q ]] || return 97
+    if [[ ${installed} == *" $2 "* ]]; then
+      printf '%s 1.0-1\n' "$2"
+    elif [[ ${installed} == *' rustup '* && ' rust rust-src rust-musl rust-wasm lib32-rust-libs rust-analyzer ' == *" $2 "* ]]; then
+      printf 'rustup 1.29.3-1\n'
+    else
+      return 1
+    fi
+  }
   sudo() {
     printf '%s\n' "$*" >>"${calls}"
     case $* in
@@ -332,7 +344,7 @@ test_rust_transition() (
     || fail "unexpected Rust transition: $(<"${calls}")"
   : >"${calls}"
   transition_rust_to_rustup_arch >/dev/null
-  [[ ! -s ${calls} ]] || fail 'Rust transition is not idempotent'
+  [[ ! -s ${calls} ]] || fail "Rust transition is not idempotent (rustup's provides read as distro Rust): $(<"${calls}")"
 )
 
 # NO_UPGRADE and RUSTUP_HOME are read by the dynamically sourced helpers.
@@ -683,7 +695,10 @@ test_game_repo_install() (
   game_packages_repo_synced() { (( synced )); }
   pacman() {
     case $1 in
-      -Q) [[ -n ${have[$2]:-} ]] ;;
+      -Q) if [[ -n ${have[$2]:-} ]]; then printf '%s 1.0-1\n' "$2"
+          # The repository build provides the AUR name it replaces.
+          elif [[ $2 == cro-mag-rally-net && -n ${have[cro-mag-rally-net-bin]:-} ]]; then printf 'cro-mag-rally-net-bin 1.0-1\n'
+          else return 1; fi ;;
       -Si) [[ $2 == game-packages/* && -n ${published[${2#game-packages/}]:-} ]] ;;
       *) return 97 ;;
     esac
@@ -703,6 +718,12 @@ test_game_repo_install() (
   [[ $(sed -n 2p "${calls}") == 'pacman -S --needed --noconfirm balun-bin carryout-bin crossdock-bin transom-bin tributary-bin bugdom bugdom2 cro-mag-rally-net-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
     || fail "game-packages packages were not installed from the repository: $(cat "${calls}")"
   (( ${#GAME_REPO_AUR_FALLBACK[@]} == 0 )) || fail 'a reachable repository left AUR fallbacks'
+  # Converged: the repository build answers for the AUR name, which is not
+  # installed and so is not removed again.
+  : >"${calls}"
+  install_game_repo_pkgs >/dev/null
+  [[ $(cat "${calls}") != *-Rns* ]] \
+    || fail "a repository build's provides read as its AUR predecessor: $(cat "${calls}")"
 
   # Off the LAN: nothing privileged; every package not yet installed from the
   # repository falls back to its AUR name.

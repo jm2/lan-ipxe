@@ -524,6 +524,16 @@ note() { printf '    %s\n' "$*"; }
 warn() { printf '\033[1;33m==> WARNING:\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m==> ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# pkg_installed NAME: the package named NAME itself is installed. pacman -Q
+# NAME also succeeds for an installed package that only provides NAME, and
+# prints that package instead (rustup provides rust, rust-src, rust-analyzer
+# and more), so anything that removes or reports a package by name asks this.
+pkg_installed() {
+  local line
+  line=$(pacman -Q "$1" 2>/dev/null) || return 1
+  [[ ${line%% *} == "$1" ]]
+}
+
 usage() {
   cat <<USAGE
 Usage: ${0##*/} [--profile core|full|games|big-games|games-repo] [--check | --dry-run] [--no-upgrade]
@@ -694,7 +704,7 @@ install_game_repo_pkgs() {
   if ! game_packages_repo_synced; then
     for entry in "${GAME_REPO_PKGS[@]}"; do
       repo=${entry%%|*} aur=${entry#*|}
-      pacman -Q "${repo}" &>/dev/null || GAME_REPO_AUR_FALLBACK+=("${aur}")
+      pkg_installed "${repo}" || GAME_REPO_AUR_FALLBACK+=("${aur}")
     done
     note "game-packages unreachable: ${GAME_REPO_AUR_FALLBACK[*]:-nothing} from the AUR instead this run"
     return 0
@@ -703,14 +713,14 @@ install_game_repo_pkgs() {
     repo=${entry%%|*} aur=${entry#*|}
     if ! pacman -Si "game-packages/${repo}" &>/dev/null; then
       unpublished+=("${repo}")
-      pacman -Q "${repo}" &>/dev/null || GAME_REPO_AUR_FALLBACK+=("${aur}")
+      pkg_installed "${repo}" || GAME_REPO_AUR_FALLBACK+=("${aur}")
       continue
     fi
-    pacman -Q "${repo}" &>/dev/null && (( NO_UPGRADE )) && continue
-    if [[ ${aur} != "${repo}" ]] && pacman -Q "${aur}" &>/dev/null; then
+    pkg_installed "${repo}" && (( NO_UPGRADE )) && continue
+    if [[ ${aur} != "${repo}" ]] && pkg_installed "${aur}"; then
       (( NO_UPGRADE )) && continue
       replace+=("${aur}")
-    elif (( NO_UPGRADE )) && pacman -Q "${aur}" &>/dev/null; then
+    elif (( NO_UPGRADE )) && pkg_installed "${aur}"; then
       continue
     fi
     want+=("${repo}")
@@ -724,7 +734,7 @@ install_game_repo_pkgs() {
     sudo pacman -S --needed --noconfirm "${want[@]}" \
       || die "could not install from game-packages: ${want[*]}"
     for repo in "${want[@]}"; do
-      pacman -Q "${repo}" &>/dev/null || die "${repo} is not installed after installing it from game-packages"
+      pkg_installed "${repo}" || die "${repo} is not installed after installing it from game-packages"
     done
   fi
   (( ${#unpublished[@]} )) \
@@ -1231,7 +1241,7 @@ freon_sensors_current() {
 purge_retired_gnome_extensions() {
   local package installed=()
   for package in "${RETIRED_GNOME_EXTENSION_PKGS[@]}"; do
-    pacman -Q "${package}" &>/dev/null && installed+=("${package}")
+    pkg_installed "${package}" && installed+=("${package}")
   done
   (( ${#installed[@]} )) || return 0
   sudo pacman -Rns --noconfirm "${installed[@]}" \
@@ -1876,10 +1886,11 @@ find_missing_pkgs() {
 purge_legacy_antigravity_arch() {
   local package_line version comparison
   local legacy_packages=()
-  if pacman -Q antigravity-ide &>/dev/null; then
+  if pkg_installed antigravity-ide; then
     legacy_packages+=(antigravity-ide)
   fi
-  if package_line=$(pacman -Q antigravity 2>/dev/null); then
+  if package_line=$(pacman -Q antigravity 2>/dev/null) \
+       && [[ ${package_line%% *} == antigravity ]]; then
     version=${package_line#* }
     comparison=$(vercmp "${version}" 2.0.0) \
       || die "could not compare the installed Antigravity version"
@@ -1889,7 +1900,7 @@ purge_legacy_antigravity_arch() {
     sudo pacman -Rns --noconfirm "${legacy_packages[@]}" \
       || die "could not remove legacy Antigravity package(s): ${legacy_packages[*]}"
     for package_name in "${legacy_packages[@]}"; do
-      pacman -Q "${package_name}" &>/dev/null \
+      pkg_installed "${package_name}" \
         && die "legacy Antigravity package is still installed: ${package_name}"
     done
     note "legacy Antigravity package(s) removed: ${legacy_packages[*]}"
@@ -1999,7 +2010,7 @@ remove_native_opencode() {
 purge_opencode_arch() {
   local home=${1:-${HOME}} package installed=()
   for package in "${OPENCODE_PKGS[@]}"; do
-    if pacman -Q "${package}" &>/dev/null; then
+    if pkg_installed "${package}"; then
       installed+=("${package}")
     fi
   done
@@ -2007,7 +2018,7 @@ purge_opencode_arch() {
     sudo pacman -Rns --noconfirm "${installed[@]}" \
       || die "could not remove OpenCode package(s): ${installed[*]}"
     for package in "${installed[@]}"; do
-      ! pacman -Q "${package}" &>/dev/null \
+      ! pkg_installed "${package}" \
         || die "${package} is still installed"
     done
   fi
@@ -2021,10 +2032,10 @@ purge_opencode_arch() {
 }
 
 purge_replaced_editor_arch() {
-  if pacman -Q vscodium-bin &>/dev/null; then
+  if pkg_installed vscodium-bin; then
     sudo pacman -Rns --noconfirm vscodium-bin \
       || die "could not remove VSCodium before switching to Code OSS"
-    pacman -Q vscodium-bin &>/dev/null \
+    pkg_installed vscodium-bin \
       && die "VSCodium is still installed"
     note "VSCodium: removed (replaced by the official Arch code package)"
   else
@@ -2037,14 +2048,14 @@ purge_replaced_editor_arch() {
 # jdk-openjdk conflict, so leaving the old package installed makes the
 # non-interactive official-package transaction abort instead of converging.
 transition_openjdk_runtime_arch() {
-  if ! pacman -Q jre-openjdk &>/dev/null; then
+  if ! pkg_installed jre-openjdk; then
     note "standalone OpenJDK JRE: absent"
     return 0
   fi
 
   sudo pacman -Rdd --noconfirm jre-openjdk \
     || die "could not remove jre-openjdk before installing jdk-openjdk"
-  ! pacman -Q jre-openjdk &>/dev/null \
+  ! pkg_installed jre-openjdk \
     || die "jre-openjdk is still installed"
 
   # Install the replacement immediately so the migration does not leave Java
@@ -2553,7 +2564,7 @@ install_switchworks_arch() {
 remove_retired_ai_pkgs_arch() {
   local package installed=()
   for package in "$@"; do
-    if pacman -Q "${package}" &>/dev/null; then
+    if pkg_installed "${package}"; then
       installed+=("${package}")
     fi
   done
@@ -2564,7 +2575,7 @@ remove_retired_ai_pkgs_arch() {
   sudo pacman -Rns --noconfirm "${installed[@]}" \
     || die "could not remove packages replaced by native installs: ${installed[*]}"
   for package in "${installed[@]}"; do
-    ! pacman -Q "${package}" &>/dev/null \
+    ! pkg_installed "${package}" \
       || die "${package} is still installed"
   done
   note "removed in favor of self-updating native installs: ${installed[*]}"
@@ -2573,7 +2584,7 @@ remove_retired_ai_pkgs_arch() {
 verify_native_ai_tools_arch() {
   local package
   for package in "${RETIRED_AI_PKGS[@]}" antigravity-ide; do
-    ! pacman -Q "${package}" &>/dev/null \
+    ! pkg_installed "${package}" \
       || die "${package} is still installed"
   done
   [[ -x ${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage ]] \
@@ -2599,7 +2610,7 @@ installed_rust_distro_pkgs() {
   local package
   INSTALLED_RUST_DISTRO_PKGS=()
   for package in "${RUST_DISTRO_PKGS[@]}"; do
-    if pacman -Q "${package}" &>/dev/null; then
+    if pkg_installed "${package}"; then
       INSTALLED_RUST_DISTRO_PKGS+=("${package}")
     fi
   done
@@ -2613,7 +2624,7 @@ transition_rust_to_rustup_arch() {
   fi
   sudo pacman -Rdd --noconfirm "${INSTALLED_RUST_DISTRO_PKGS[@]}" \
     || die "could not remove distro Rust before installing rustup: ${INSTALLED_RUST_DISTRO_PKGS[*]}"
-  ! pacman -Q rust &>/dev/null || die "rust is still installed"
+  ! pkg_installed rust || die "rust is still installed"
   sudo pacman -S --needed --noconfirm rustup \
     || die "could not install rustup after removing distro Rust"
   pacman -Q rustup &>/dev/null || die "rustup was not installed after the Rust transition"
@@ -3266,19 +3277,20 @@ run_check() {
     report DRIFT "${GAME_PACKAGES_CONF}: neither empty nor the expected [game-packages] section"
   fi
 
-  pacman -Q antigravity-ide &>/dev/null \
+  pkg_installed antigravity-ide \
     && report DRIFT "legacy antigravity-ide: installed (will be removed)"
-  if package_line=$(pacman -Q antigravity 2>/dev/null); then
+  if package_line=$(pacman -Q antigravity 2>/dev/null) \
+       && [[ ${package_line%% *} == antigravity ]]; then
     version=${package_line#* }
     comparison=$(vercmp "${version}" 2.0.0) \
       || die "could not compare the installed Antigravity version"
     (( comparison >= 0 )) \
       || report DRIFT "legacy Antigravity ${version}: installed (2.0+ required)"
   fi
-  pacman -Q vscodium-bin &>/dev/null \
+  pkg_installed vscodium-bin \
     && report DRIFT "vscodium-bin: installed (replaced by code)"
   for package in "${RETIRED_AI_PKGS[@]}"; do
-    pacman -Q "${package}" &>/dev/null \
+    pkg_installed "${package}" \
       && report DRIFT "${package}: installed (replaced by a self-updating native install)"
   done
   if [[ -x ${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage ]]; then
@@ -3287,7 +3299,7 @@ run_check() {
     report DRIFT "Antigravity AppImage: not installed under ${ANTIGRAVITY_INSTALL_DIR}"
   fi
   for package in "${OPENCODE_PKGS[@]}"; do
-    pacman -Q "${package}" &>/dev/null \
+    pkg_installed "${package}" \
       && report DRIFT "${package}: installed (OpenCode is replaced by goose and Crush)"
   done
   while read -r _ entry; do
@@ -3310,12 +3322,12 @@ run_check() {
       report DRIFT "native ${package}: missing from ~/.local/bin"
     fi
   done
-  pacman -Q jre-openjdk &>/dev/null \
+  pkg_installed jre-openjdk \
     && report DRIFT "jre-openjdk: installed (replaced by jdk-openjdk)"
   installed_rust_distro_pkgs
   (( ${#INSTALLED_RUST_DISTRO_PKGS[@]} )) \
     && report DRIFT "distro Rust: ${INSTALLED_RUST_DISTRO_PKGS[*]} installed (replaced by rustup)"
-  pacman -Q mkinitcpio &>/dev/null \
+  pkg_installed mkinitcpio \
     && report DRIFT "mkinitcpio: installed (replaced by dracut)"
 
   # pacman -Sg reads only the existing sync databases; it never downloads.
@@ -3327,9 +3339,9 @@ run_check() {
   check_packages official "${PKGS_OFFICIAL[@]}"
   check_packages AUR "${PKGS_AUR[@]}"
   for entry in "${GAME_REPO_PKGS[@]}"; do
-    if pacman -Q "${entry%%|*}" &>/dev/null; then
+    if pkg_installed "${entry%%|*}"; then
       report CURRENT "game-packages package ${entry%%|*}"
-    elif pacman -Q "${entry#*|}" &>/dev/null; then
+    elif pkg_installed "${entry#*|}"; then
       report NOTE "${entry#*|}: AUR fallback for game-packages ${entry%%|*} (replaced on a run that reaches the LAN)"
     else
       report DRIFT "game-packages package ${entry%%|*}: not installed (nor its AUR fallback ${entry#*|})"
@@ -3376,7 +3388,7 @@ run_check() {
     fi
   fi
   for package in "${RETIRED_GNOME_EXTENSION_PKGS[@]}"; do
-    pacman -Q "${package}" &>/dev/null \
+    pkg_installed "${package}" \
       && report DRIFT "${package}: installed (replaced by Dash to Dock and Freon)"
   done
   check_system_state
@@ -3697,7 +3709,7 @@ command -v lsinitrd >/dev/null || die "lsinitrd was not installed"
 BOOT_STATE_AFTER=$(boot_package_state)
 DRACUT_REBUILD=0
 [[ ${BOOT_STATE_BEFORE} == "${BOOT_STATE_AFTER}" ]] || DRACUT_REBUILD=1
-pacman -Q mkinitcpio &>/dev/null && DRACUT_REBUILD=1
+pkg_installed mkinitcpio && DRACUT_REBUILD=1
 # dracut includes the firmware of the modules it packs (r8152 among them).
 (( RTL_USB_FW_CHANGED )) && DRACUT_REBUILD=1
 
@@ -3736,7 +3748,7 @@ for pkgbase_file in /usr/lib/modules/*/pkgbase; do
 done
 
 log "mkinitcpio"
-if pacman -Q mkinitcpio &>/dev/null; then
+if pkg_installed mkinitcpio; then
   sudo pacman -Rsn --noconfirm mkinitcpio
   GRUB_REBUILD=1
   note "removed"
@@ -4131,7 +4143,7 @@ for command_name in cargo rustc; do
   command -v "${command_name}" >/dev/null \
     || die "rustup did not provide ${command_name}"
 done
-! pacman -Q vscodium-bin &>/dev/null || die "VSCodium is still installed"
+! pkg_installed vscodium-bin || die "VSCodium is still installed"
 pacman -Q aide &>/dev/null || die "the AUR phase did not install aide"
 pacman -Q wazuh-agent &>/dev/null || die "the AUR phase did not install wazuh-agent"
 pacman -Q rasdaemon &>/dev/null || die "the AUR phase did not install rasdaemon"
