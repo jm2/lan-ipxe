@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <service>
   <short>Torchlight II LAN</short>
-  <description>Torchlight II LAN games on TCP and UDP 4549 (upstream default).</description>
-  <port protocol="tcp" port="4549"/>
+  <description>Torchlight II LAN games: UDP 4549 for discovery (broadcast, from 4549 to 4549) and UDP 4560 for game traffic, the port the torchlight2-gog and torchlight2-wine-gog launchers set (UDPORT in local_settings.txt; the game's own default is a random port). No TCP.</description>
   <port protocol="udp" port="4549"/>
+  <port protocol="udp" port="4560"/>
 </service>
