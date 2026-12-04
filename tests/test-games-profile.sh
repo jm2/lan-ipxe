@@ -28,7 +28,7 @@ fedora_swap=$(sed -n "s/^GAMES_SWAP='\(.*\)'$/\1/p" "${REPO_ROOT}/setup-fedora-w
 for name in ${arch_swap//|/ }; do
   [[ "|${arch_prefer}|" == *"|${name}|"* ]] || fail "GAMES_SWAP lists ${name}, which GAMES_PREFER does not"
 done
-for name in broforce-steam serioussam2-wine-steam trine-wine-gog trine2-wine-gog trine3-wine-gog; do
+for name in broforce-steam serioussam2-wine-steam trine-wine-gog trine2-wine-gog trine3-wine-gog wreckfest-wine-steam; do
   [[ "|${arch_prefer}|" == *"|${name}|"* && "|${arch_swap}|" == *"|${name}|"* ]] \
     || fail "GAMES_PREFER and GAMES_SWAP list ${name}"
 done
@@ -55,9 +55,9 @@ records() {
     ut2004-data-gog $((5 * GB)) ut2004-data ut2004-data '' \
     ut2004-data-steam $((5 * GB)) ut2004-data ut2004-data '' \
     ut2004-bin $((GB / 7)) ut2004 'ut2004-gog ut2004-steam' 'sdl2 ut2004-data' \
-    wreckfest-wine-gog $((30 * GB)) '' '' 'gamelaunch umu-launcher' \
-    wreckfest-wine-steam $((30 * GB)) '' '' 'gamelaunch gbe-fork-bin' \
-    wreckfest-gog-dlc1 1000 '' '' wreckfest-wine-gog \
+    racer-wine-gog $((30 * GB)) '' '' 'gamelaunch umu-launcher' \
+    racer-wine-steam $((30 * GB)) '' '' 'gamelaunch gbe-fork-bin' \
+    racer-gog-dlc1 1000 '' '' racer-wine-gog \
     doom3-data-gog $((2 * GB)) 'doom3-data doom3xp-data' 'doom3-data doom3xp-data' '' \
     doom3-data-steam $((GB + GB / 2)) doom3-data doom3-data '' \
     doom3xp-data-steam $((GB / 2)) doom3xp-data doom3xp-data '' \
@@ -93,7 +93,7 @@ test_split() {
     grep -qx "${name}" <<<"${big}" || fail "big-games installs ${name} (got: $(tr '\n' ' ' <<<"${big}"))"
     ! grep -qx "${name}" <<<"${small}" || fail "games leaves out ${name}"
   done
-  for name in aoe3de-wine-steam wreckfest-wine-gog doom3-data-gog dhewm3 ut2004-bin; do
+  for name in aoe3de-wine-steam racer-wine-gog doom3-data-gog dhewm3 ut2004-bin; do
     grep -qx "${name}" <<<"${small}" || fail "games installs ${name} (got: $(tr '\n' ' ' <<<"${small}"))"
     ! grep -qx "${name}" <<<"${big}" || fail "big-games leaves out ${name}"
   done
@@ -138,9 +138,9 @@ test_selector() {
     || fail 'tools and libraries are not installed as games'
   [[ " ${installs}" == *' ut2004-data-gog '* && " ${installs}" != *' ut2004-data-steam '* && " ${installs}" != *' ut2004-data-archiveorg '* ]] \
     || fail "GOG wins a declared conflict (got: ${installs})"
-  [[ " ${installs}" == *' wreckfest-wine-gog '* && " ${installs}" != *' wreckfest-wine-steam '* ]] \
+  [[ " ${installs}" == *' racer-wine-gog '* && " ${installs}" != *' racer-wine-steam '* ]] \
     || fail 'GOG wins between same-named sources'
-  [[ " ${installs}" == *' wreckfest-gog-dlc1 '* ]] || fail 'the GOG game brings its DLC'
+  [[ " ${installs}" == *' racer-gog-dlc1 '* ]] || fail 'the GOG game brings its DLC'
   [[ " ${installs}" == *' doom3-data-gog '* && " ${installs}" != *' doom3xp-data-steam '* && " ${installs}" != *' doom3-data-steam '* ]] \
     || fail 'a package providing what the GOG data provides is skipped'
   grep -q '^skip cro-mag-rally-net-bin conflicts with installed cro-mag-rally-net$' <<<"${out}" \
@@ -191,20 +191,64 @@ test_selector() {
   grep -qx 'keep trine-gog' <<<"${out}" && ! grep -q '^replace\|^install' <<<"${out}" \
     || fail "without swap an installed copy stays (got: ${out})"
 
+  # Wreckfest's Steam build (Goldberg LAN IDs; GOG's are all "steamuser" under
+  # umu) wins on a fresh machine, and replaces an installed GOG copy together
+  # with the GOG DLC that needs it, unless there is no room for it.
+  wreckfest() {
+    printf 'R\t%s\t%s\t%s\t%s\t%s\n' \
+      wreckfest-wine-gog $((30 * GB)) '' '' 'gamelaunch umu-launcher' \
+      wreckfest-wine-steam $((34 * GB)) '' '' 'gamelaunch gbe-fork-bin' \
+      wreckfest-gog-dlc1 1000 '' '' wreckfest-wine-gog \
+      wreckfest-gog-dlc2 1000 '' '' wreckfest-wine-gog
+  }
+  wreckfest_gog() { printf 'I\t%s\t\t\n' wreckfest-wine-gog wreckfest-gog-dlc1 wreckfest-gog-dlc2; }
+  out=$(wreckfest | select_games $((1000 * GB)) $((2000 * GB)))
+  [[ $(awk '$1 == "install" { print $2 }' <<<"${out}") == wreckfest-wine-steam ]] \
+    && grep -qx 'skip wreckfest-wine-gog alternative to wreckfest-wine-steam' <<<"${out}" \
+    && grep -qx 'skip wreckfest-gog-dlc1 needs wreckfest-wine-gog, which is not selected' <<<"${out}" \
+    || fail "Wreckfest's Steam build wins, without the GOG DLC (got: ${out})"
+  out=$({ wreckfest; wreckfest_gog; } | select_games $((1000 * GB)) $((2000 * GB)))
+  grep -qx 'replace wreckfest-wine-gog wreckfest-wine-steam' <<<"${out}" \
+    && grep -qx 'replace wreckfest-gog-dlc1 wreckfest-wine-steam' <<<"${out}" \
+    && grep -qx 'replace wreckfest-gog-dlc2 wreckfest-wine-steam' <<<"${out}" \
+    && grep -qx "install wreckfest-wine-steam $((34 * GB))" <<<"${out}" && ! grep -q '^keep' <<<"${out}" \
+    || fail "the Steam build replaces the GOG copy and its DLC (got: ${out})"
+  out=$({ wreckfest; wreckfest_gog; } | select_games $((20 * GB)) $((50 * GB)))
+  [[ $(grep -c '^keep wreckfest-' <<<"${out}") == 3 ]] && ! grep -q '^replace\|^install' <<<"${out}" \
+    || fail "without room for the Steam build the GOG copy and its DLC stay (got: ${out})"
+  # An add-on whose need the replacement also provides stays.
+  out=$({ printf 'R\t%s\t%s\t%s\t%s\t%s\n' \
+            racer-wine-gog $GB racer-data '' '' racer-wine-steam $GB racer-data '' '' racer-mod 1000 '' '' racer-data
+          printf 'I\t%s\t%s\t\n' racer-wine-gog racer-data racer-mod ''; } \
+    | awk -v prefer=racer-wine-steam -v swap=racer-wine-steam -v avail=$((1000 * GB)) -v total=$((2000 * GB)) -v reserve=20 -f "${SELECT}")
+  grep -qx 'replace racer-wine-gog racer-wine-steam' <<<"${out}" && grep -qx 'keep racer-mod' <<<"${out}" \
+    || fail "an add-on the replacement still satisfies stays (got: ${out})"
+  # GooGet DLC declares no dependencies: <game>-dlcN goes with its <game>.
+  goo_wreckfest() {
+    printf 'R\t%s\t%s\t\t\t\n' wreckfest-gog $((30 * GB)) wreckfest-steam $((34 * GB)) wreckfest-gog-dlc1 1000
+  }
+  out=$(goo_wreckfest | awk -v prefer=wreckfest-steam -v swap=wreckfest-steam -v avail=$((1000 * GB)) -v total=$((2000 * GB)) -v reserve=20 -f "${SELECT}")
+  [[ $(awk '$1 == "install" { print $2 }' <<<"${out}") == wreckfest-steam ]] \
+    || fail "dependency-less DLC does not install without its game (got: ${out})"
+  out=$({ goo_wreckfest; printf 'I\t%s\t\t\n' wreckfest-gog wreckfest-gog-dlc1; } \
+    | awk -v prefer=wreckfest-steam -v swap=wreckfest-steam -v avail=$((1000 * GB)) -v total=$((2000 * GB)) -v reserve=20 -f "${SELECT}")
+  grep -qx 'replace wreckfest-gog-dlc1 wreckfest-steam' <<<"${out}" && grep -qx 'replace wreckfest-gog wreckfest-steam' <<<"${out}" \
+    || fail "dependency-less DLC is replaced with its game (got: ${out})"
+
   # A Steam copy the repository no longer publishes still counts as installed.
-  out=$(printf 'R\twreckfest-wine-gog\t%s\t\t\t\nI\twreckfest-wine-steam\t\t\n' $((30 * GB)) \
+  out=$(printf 'R\tracer-wine-gog\t%s\t\t\t\nI\tracer-wine-steam\t\t\n' $((30 * GB)) \
     | select_games $((1000 * GB)) $((2000 * GB)))
-  grep -qx 'skip wreckfest-wine-gog alternative to installed wreckfest-wine-steam' <<<"${out}" \
+  grep -qx 'skip racer-wine-gog alternative to installed racer-wine-steam' <<<"${out}" \
     || fail "an installed unpublished source keeps its game (got: ${out})"
 
-  # 40 GiB free of 50: the 30 GiB GOG Wreckfest and its DLC are dropped, and
+  # 40 GiB free of 50: the 30 GiB GOG Racer and its DLC are dropped, and
   # the Steam copy is not substituted.
   out=$(records | select_games $((40 * GB)) $((50 * GB)))
   installs=$(awk '$1 == "install" { print $2 }' <<<"${out}" | tr '\n' ' ')
-  [[ " ${installs}" != *' wreckfest-'* ]] || fail "Wreckfest is dropped to keep 20% free (got: ${installs})"
-  grep -q '^skip wreckfest-wine-gog would leave less than 20% of the disk free$' <<<"${out}" \
+  [[ " ${installs}" != *' racer-'* ]] || fail "Racer is dropped to keep 20% free (got: ${installs})"
+  grep -q '^skip racer-wine-gog would leave less than 20% of the disk free$' <<<"${out}" \
     || fail 'the dropped game names the reserve'
-  grep -q '^skip wreckfest-gog-dlc1 needs wreckfest-wine-gog' <<<"${out}" || fail 'its DLC follows it'
+  grep -q '^skip racer-gog-dlc1 needs racer-wine-gog' <<<"${out}" || fail 'its DLC follows it'
   awk '$1 == "space" { exit !($3 - $2 >= $5) }' <<<"${out}" || fail 'the selection leaves the reserve free'
 
   # Dropping a data package drops the engine that would pull another one.

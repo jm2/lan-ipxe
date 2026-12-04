@@ -315,11 +315,16 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   then Steam, then archive.org and the rest (`lib/select-games.awk`; the Windows
   script mirrors it). Builds that play over the LAN with the other PCs win over
   the rest (`GAMES_PREFER`, `$GamesPreferPattern`): `broforce-steam`, whose
-  Goldberg build hosts and joins LAN games, and on Linux the Windows builds of
-  Serious Sam 2 and Trine 1-3, the same builds the Windows PCs run.
+  Goldberg build hosts and joins LAN games; Wreckfest's Steam build
+  (`wreckfest-wine-steam`, `wreckfest-steam`), whose LAN player ID comes from
+  Goldberg, where GOG's derives it from the Windows user name, which umu/Proton
+  reports as `steamuser` on every Linux PC ("Already Logged In"); and on Linux
+  the Windows builds of Serious Sam 2 and Trine 1-3, the same builds the
+  Windows PCs run.
   These also replace a copy of the game installed from another source
-  (`GAMES_SWAP`, `$GamesSwapPattern`): the old one is removed right before the
-  new one installs, and stays if there is no room for it. Saves of a replaced
+  (`GAMES_SWAP`, `$GamesSwapPattern`), along with its installed DLC: the old
+  ones are removed right before the new one installs, and stay if there is no
+  room for it. Saves of a replaced
   native Serious Sam 2 or Trine stay in the home directory but don't carry over
   to the Wine build. On Windows both
   profiles also install `gbe-hostname` from the repo, which sets every user's
