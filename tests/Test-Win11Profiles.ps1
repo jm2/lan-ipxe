@@ -96,7 +96,6 @@ foreach ($app in $ReleaseApps) {
 }
 Assert-True (($ReleaseAppInstallerArgs -join ' ') -eq '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-') 'release apps use Inno Setup silent switches'
 foreach ($tool in @($NativeCliTools | Where-Object { $_.RelativePath -like '.local\bin\*' })) {
-    # goose also adds .local\bin but is x64-only, so each tool there adds it itself.
     Assert-True ([bool]$tool.AddToUserPath) "$($tool.Name) puts %USERPROFILE%\.local\bin on the user PATH"
 }
 Write-Output 'PROFILE CONTENTS PASSED'
@@ -144,8 +143,7 @@ try {
         Assert-True ($text -match 'Hyper-V: enable') "$profileName dry run lists the Hyper-V step"
         Assert-True ($text -match 'Ventoy: latest stable ventoy/Ventoy release ventoy-<version>-windows\.zip') "$profileName dry run lists the Ventoy release plan"
         Assert-True ($text -match 'a copy this script did not') "$profileName dry run says an unrecorded Ventoy is replaced"
-        Assert-True ($text -match 'goose CLI: https://raw\.githubusercontent\.com/aaif-goose/goose/main/download_cli\.ps1 .*AMD64 only') "$profileName dry run lists the x64-only goose CLI"
-        Assert-True ($text -match 'Goose Desktop \(AMD64 only; skipped elsewhere\)') "$profileName dry run lists the x64-only Goose Desktop"
+        Assert-True ($text -match 'goose \(retired\) removed if present' -and $text -notmatch 'download_cli\.ps1|Goose-win32') "$profileName dry run removes goose and installs none of it"
         Assert-True ($text -match 'charmbracelet\.crush') "$profileName dry run lists Crush"
         Assert-True ($text -match 'GooGet: jm2/googet v3\.5\.0-rc2 release zip') "$profileName dry run lists the GooGet release"
         Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') "$profileName dry run lists the game-packages GooGet repo"

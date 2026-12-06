@@ -58,14 +58,14 @@
 #      checksummed from its GitHub release metadata, and OwnTone built into an
 #      RPM from its checksummed latest release tarball with
 #      files/rpm/owntone.spec
-#   4. Antigravity desktop 2.0+, Antigravity CLI, goose CLI + Desktop, Claude
-#      Code, Codex CLI, and Zed using the latest native vendor
-#      artifacts/installers (checksummed from live upstream release metadata
-#      where upstream publishes digests; goose Desktop is the x86_64 RPM, or
-#      the aarch64 Flatpak bundle). Antigravity, its CLI, Claude Code and
-#      Codex update themselves in place; reruns keep a self-updated copy
-#      rather than downgrading it, and the Claude Code RPM is removed. OpenCode
-#      (CLI and desktop) is purged; Crush comes from Charm's repository
+#   4. Antigravity desktop 2.0+, Antigravity CLI, Claude Code, Codex CLI,
+#      and Zed using the latest native vendor artifacts/installers
+#      (checksummed from live upstream release metadata where upstream
+#      publishes digests). Antigravity, its CLI, Claude Code and Codex update
+#      themselves in place; reruns keep a self-updated copy rather than
+#      downgrading it, and the Claude Code RPM is removed. OpenCode (CLI and
+#      desktop) and goose (CLI and Desktop) are purged; Crush comes from
+#      Charm's repository
 #   5. Rust via rustup only: a per-user stable toolchain with rustfmt, clippy
 #      and rust-analyzer (distro rust/cargo packages are purged)
 #   6. a checksum-pinned Ookla speedtest CLI into ~/.local/bin
@@ -200,13 +200,10 @@ ANTIGRAVITY_CLI_URL=
 ANTIGRAVITY_CLI_ARCHIVE_SHA512=
 ANTIGRAVITY_CLI_MANIFEST_BASE=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
 ANTIGRAVITY_DESKTOP_MANIFEST_BASE=https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest
-GOOSE_CLI_INSTALLER_URL=https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh
-GOOSE_RELEASE_API=https://api.github.com/repos/aaif-goose/goose/releases/latest
+# goose (CLI and Desktop) is retired: what earlier runs installed is removed.
+# Its config and sessions under ~/.config/goose and ~/.local/share/goose stay.
 GOOSE_DESKTOP_RPM=Goose
 GOOSE_DESKTOP_FLATPAK=io.github.block.Goose
-GOOSE_DESKTOP_VERSION=
-GOOSE_DESKTOP_URL=
-GOOSE_DESKTOP_SHA256=
 GOOSE_DESKTOP_MARKER=${XDG_STATE_HOME:-${HOME}/.local/state}/lan-ipxe/goose-desktop.release
 # Charm publishes no key fingerprint; the repo file pins the key URL over TLS.
 CHARM_KEY_URL=https://repo.charm.sh/yum/gpg.key
@@ -1504,19 +1501,13 @@ resolve_native_tool_releases() {
   resolve_antigravity_desktop_release
   resolve_antigravity_cli_release
 
-  resolve_github_release_asset aaif-goose/goose "${GOOSE_RELEASE_API}" \
-    "${GOOSE_DESKTOP_ASSET}"
-  GOOSE_DESKTOP_VERSION=${RESOLVED_VERSION}
-  GOOSE_DESKTOP_URL=${RESOLVED_URL}
-  GOOSE_DESKTOP_SHA256=${RESOLVED_SHA256}
-
   resolve_github_release_asset zed-industries/zed "${ZED_RELEASE_API}" \
     "zed-linux-${ZED_ARCH}.tar.gz"
   ZED_VERSION=${RESOLVED_VERSION}
   ZED_URL=${RESOLVED_URL}
   ZED_ARCHIVE_SHA256=${RESOLVED_SHA256}
 
-  note "resolved Antigravity ${ANTIGRAVITY_VERSION}, Antigravity CLI ${ANTIGRAVITY_CLI_VERSION}, goose Desktop ${GOOSE_DESKTOP_VERSION}, and Zed ${ZED_VERSION}"
+  note "resolved Antigravity ${ANTIGRAVITY_VERSION}, Antigravity CLI ${ANTIGRAVITY_CLI_VERSION}, and Zed ${ZED_VERSION}"
 }
 
 # antigravity_appimage_extract <image> <member> <dir>: extracts one AppImage
@@ -1852,7 +1843,7 @@ remove_native_opencode() {
   fi
 }
 
-# OpenCode is retired in favor of goose and Crush. Removes the CLI this script
+# OpenCode is retired in favor of Crush. Removes the CLI this script
 # installed (and its release marker), every native install (see
 # remove_native_opencode), and any OpenCode CLI/desktop RPM; OpenCode's own
 # config and session data are left in place. The optional home is a test seam.
@@ -1875,90 +1866,56 @@ remove_legacy_opencode_fedora() {
     removed+=("${packages[@]}")
   fi
   if (( ${#removed[@]} )); then
-    note "OpenCode: removed ${removed[*]} (replaced by goose and Crush)"
+    note "OpenCode: removed ${removed[*]} (replaced by Crush)"
   else
     note "OpenCode: absent"
   fi
 }
 
-# goose's official installer fetches the current stable CLI into ~/.local/bin.
-# It downloads into the working directory, so it runs from WORK_DIR; with
-# ~/.local/bin on PATH it leaves shell startup files alone, and CONFIGURE=false
-# skips the interactive provider setup. `goose update` refreshes it later.
-install_goose_cli() {
-  local installer=${WORK_DIR}/goose-install.sh
-  curl --proto '=https' --tlsv1.2 -fsSL "${GOOSE_CLI_INSTALLER_URL}" -o "${installer}" \
-    || die "could not download the official goose CLI installer"
-  bash -n "${installer}" || die "the downloaded goose CLI installer is not valid Bash"
-  ( cd "${WORK_DIR}" \
-      && PATH="${HOME}/.local/bin:${PATH}" \
-         GOOSE_BIN_DIR="${HOME}/.local/bin" \
-         CONFIGURE=false \
-         bash "${installer}" ) </dev/null \
-    || die "the official goose CLI installer failed"
-  [[ -x ${HOME}/.local/bin/goose ]] \
-    || die "the goose CLI installer did not create ~/.local/bin/goose"
-  "${HOME}/.local/bin/goose" --version >/dev/null \
-    || die "the installed goose CLI is not runnable"
-  note "goose CLI: current official stable release installed"
+# goose is retired: removes the CLI its official installer put in
+# ~/.local/bin, the Desktop RPM (x86_64) or Flatpak bundle (aarch64) and the
+# bundle's release marker. Its config and sessions stay. The optional home is
+# a test seam.
+# shellcheck disable=SC2120
+remove_goose_fedora() {
+  local home=${1:-${HOME}} path removed=()
+  for path in "${home}/.local/bin/goose" "${home}/.local/bin/goose.old"; do
+    if [[ -e ${path} || -L ${path} ]]; then
+      rm -f -- "${path}" || die "could not remove ${path}"
+      removed+=("${path}")
+    fi
+  done
+  if rpm -q --quiet -- "${GOOSE_DESKTOP_RPM}" 2>/dev/null; then
+    sudo dnf -y remove "${GOOSE_DESKTOP_RPM}" \
+      || die "could not remove the goose Desktop RPM"
+    removed+=("${GOOSE_DESKTOP_RPM} RPM")
+  fi
+  if flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1; then
+    sudo flatpak uninstall -y --system --noninteractive "${GOOSE_DESKTOP_FLATPAK}" \
+      || die "could not remove the goose Desktop Flatpak"
+    removed+=("${GOOSE_DESKTOP_FLATPAK} Flatpak")
+  fi
+  if [[ -e ${GOOSE_DESKTOP_MARKER} ]]; then
+    rm -f -- "${GOOSE_DESKTOP_MARKER}" || die "could not remove ${GOOSE_DESKTOP_MARKER}"
+    removed+=("${GOOSE_DESKTOP_MARKER}")
+  fi
+  if (( ${#removed[@]} )); then
+    note "goose: removed ${removed[*]}"
+  else
+    note "goose: absent"
+  fi
 }
 
-# goose Desktop from the latest stable release, checked against the digest
-# GitHub publishes for the asset. x86_64 installs upstream's Fedora RPM; the
-# arm64 RPM is built for an architecture name RPM does not accept on aarch64,
-# so aarch64 installs the Flatpak bundle from the same release instead.
-install_goose_desktop() {
-  local package=${WORK_DIR}/${GOOSE_DESKTOP_URL##*/}
-  local marker_source=${WORK_DIR}/goose-desktop-release-marker
-  case ${GOOSE_DESKTOP_ASSET} in
-    *.rpm)
-      if [[ $(installed_rpm_version "${GOOSE_DESKTOP_RPM}") == "${GOOSE_DESKTOP_VERSION}" ]]; then
-        note "goose Desktop ${GOOSE_DESKTOP_VERSION}: installed (RPM)"
-        return 0
-      fi
-      ;;
-    *.flatpak)
-      if flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
-         && [[ -f ${GOOSE_DESKTOP_MARKER} ]] \
-         && grep -Fxq "version=${GOOSE_DESKTOP_VERSION}" "${GOOSE_DESKTOP_MARKER}" \
-         && grep -Fxq "sha256=${GOOSE_DESKTOP_SHA256}" "${GOOSE_DESKTOP_MARKER}"; then
-        note "goose Desktop ${GOOSE_DESKTOP_VERSION}: installed (Flatpak bundle)"
-        return 0
-      fi
-      ;;
-    *) die "unsupported goose Desktop asset: ${GOOSE_DESKTOP_ASSET}" ;;
-  esac
-  curl --proto '=https' --tlsv1.2 -fL --retry 3 \
-    -o "${package}" "${GOOSE_DESKTOP_URL}" \
-    || die "could not download goose Desktop ${GOOSE_DESKTOP_VERSION}"
-  printf '%s  %s\n' "${GOOSE_DESKTOP_SHA256}" "${package}" | sha256sum -c - >/dev/null \
-    || die "goose Desktop checksum mismatch for ${package##*/}"
-  case ${GOOSE_DESKTOP_ASSET} in
-    *.rpm)
-      sudo dnf -y install "${package}" \
-        || die "could not install the goose Desktop RPM"
-      [[ $(installed_rpm_version "${GOOSE_DESKTOP_RPM}") == "${GOOSE_DESKTOP_VERSION}" ]] \
-        || die "goose Desktop ${GOOSE_DESKTOP_VERSION} is not the installed RPM version"
-      ;;
-    *.flatpak)
-      # The bundle pulls its Electron/Freedesktop runtimes from flathub.
-      sudo flatpak remote-add --if-not-exists --system flathub \
-        https://flathub.org/repo/flathub.flatpakrepo \
-        || die "could not add the flathub remote for the goose Desktop runtimes"
-      sudo flatpak install -y --system --noninteractive --bundle "${package}" \
-        || die "could not install the goose Desktop Flatpak bundle"
-      flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
-        || die "goose Desktop is not installed after the Flatpak bundle install"
-      printf '%s\n' \
-        'managed-by=lan-ipxe/setup-fedora-workstation.sh' \
-        "version=${GOOSE_DESKTOP_VERSION}" \
-        "source-url=${GOOSE_DESKTOP_URL}" \
-        "sha256=${GOOSE_DESKTOP_SHA256}" \
-        >"${marker_source}"
-      put_file "${marker_source}" "${GOOSE_DESKTOP_MARKER}" 0644
-      ;;
-  esac
-  note "goose Desktop ${GOOSE_DESKTOP_VERSION}: installed from verified official release"
+# goose_leftovers [home]: what remove_goose_fedora would remove, one per line.
+goose_leftovers() {
+  local home=${1:-${HOME}} path
+  for path in "${home}/.local/bin/goose" "${home}/.local/bin/goose.old"; do
+    [[ ! -e ${path} && ! -L ${path} ]] || printf '%s\n' "${path}"
+  done
+  ! rpm -q --quiet -- "${GOOSE_DESKTOP_RPM}" 2>/dev/null || printf '%s RPM\n' "${GOOSE_DESKTOP_RPM}"
+  ! flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
+    || printf '%s Flatpak\n' "${GOOSE_DESKTOP_FLATPAK}"
+  [[ ! -e ${GOOSE_DESKTOP_MARKER} ]] || printf '%s\n' "${GOOSE_DESKTOP_MARKER}"
 }
 
 install_codex_cli() {
@@ -3440,9 +3397,6 @@ run_games_apply() {
 # installer) when the tool is already present; otherwise fail so it runs.
 tool_present() {
   case $1 in
-    goose-desktop)
-      rpm -q --quiet -- "${GOOSE_DESKTOP_RPM}" 2>/dev/null \
-        || flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 ;;
     rpm:*) rpm -q --quiet -- "${1#rpm:}" 2>/dev/null ;;
     *) PATH="${HOME}/.local/bin:${PATH}" command -v "$1" >/dev/null ;;
   esac
@@ -3558,7 +3512,7 @@ select_profile() {
   for copr in "${COPRS[@]}"; do
     SELECTED_REPOS+=("copr:copr.fedorainfracloud.org:${copr/\//:}")
   done
-  SELECTED_TOOLS=(antigravity agy goose goose-desktop claude codex zed speedtest)
+  SELECTED_TOOLS=(antigravity agy claude codex zed speedtest)
   # LAN-reachable services for the source-bound workstation-lan zone. SSH is
   # listed too: firewalld puts each packet in exactly one zone, so LAN peers
   # never fall through to the default workstation zone (where SSH stays
@@ -3669,7 +3623,7 @@ print_plan() {
   printf 'Profile: %s; mode: dry-run (offline; no sudo, network, or writes)\n' "${PROFILE}"
   printf 'Architecture: %s; upgrades: %s\n' "${ARCH}" \
     "$( (( NO_UPGRADE )) && echo 'skipped (--no-upgrade)' || echo 'dnf upgrade --refresh + flatpak update')"
-  printf 'PLAN: retire legacy Antigravity 1.x repo/package/settings, VSCodium, the Claude Code RPM repo/key/package, and OpenCode (CLI + desktop: packages, native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher)\n'
+  printf 'PLAN: retire legacy Antigravity 1.x repo/package/settings, VSCodium, the Claude Code RPM repo/key/package, OpenCode (CLI + desktop: packages, native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, the Goose RPM or Flatpak; its config stays)\n'
   printf 'PLAN: enable %d repositories:\n' "${#SELECTED_REPOS[@]}"
   printf '  %s\n' "${SELECTED_REPOS[@]}"
   printf 'PLAN: CA-bundle symlinks /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt\n'
@@ -3878,12 +3832,15 @@ check_state() {
   [[ ! -e ${LEGACY_CLAUDE_REPO} ]] \
     || check_report DRIFT "file ${LEGACY_CLAUDE_REPO}: present (retired)"
   [[ ! -e ${HOME}/.local/bin/opencode && ! -L ${HOME}/.local/bin/opencode ]] \
-    || check_report DRIFT "${HOME}/.local/bin/opencode: present (OpenCode is replaced by goose and Crush)"
+    || check_report DRIFT "${HOME}/.local/bin/opencode: present (OpenCode is replaced by Crush)"
   while read -r _ dst; do
-    check_report DRIFT "${dst}: native OpenCode install (replaced by goose and Crush)"
+    check_report DRIFT "${dst}: native OpenCode install (replaced by Crush)"
   done < <(native_opencode_leftovers "${HOME}")
   ! rpm -qa --qf '%{NAME}\n' 2>/dev/null | grep -Eiq '^opencode(-desktop)?$' \
-    || check_report DRIFT "OpenCode package: installed (replaced by goose and Crush)"
+    || check_report DRIFT "OpenCode package: installed (replaced by Crush)"
+  while read -r dst; do
+    check_report DRIFT "goose: ${dst} installed (goose is retired)"
+  done < <(goose_leftovers "${HOME}")
   ! rpm -q --quiet protobuf3-c 2>/dev/null \
     || check_report DRIFT "package protobuf3-c: installed (obsoletes protobuf-c; swapped back)"
   while read -r id; do
@@ -4059,7 +4016,6 @@ case ${ARCH} in
     ANTIGRAVITY_CLI_URL_SUFFIX=/linux-x64/cli_linux_x64.tar.gz
     ZED_ARCH=x86_64
     NAVIDROME_ARCH=amd64
-    GOOSE_DESKTOP_ASSET='Goose-{version}-1.x86_64.rpm'
     ;;
   aarch64)
     SPEEDTEST_ARCHIVE_SHA256=${SPEEDTEST_ARCHIVE_SHA256_AARCH64}
@@ -4070,10 +4026,9 @@ case ${ARCH} in
     ANTIGRAVITY_CLI_URL_SUFFIX=/linux-arm/cli_linux_arm64.tar.gz
     ZED_ARCH=aarch64
     NAVIDROME_ARCH=arm64
-    GOOSE_DESKTOP_ASSET=io.github.block.Goose_stable_aarch64.flatpak
     ;;
   *)
-    die "Antigravity, goose, Codex, and Zed support only x86_64 and aarch64 (found ${ARCH})."
+    die "Antigravity, Codex, and Zed support only x86_64 and aarch64 (found ${ARCH})."
     ;;
 esac
 log "Fedora ${FEDORA_VERSION} on ${ARCH} (profile: ${PROFILE}; x86_64-only extras: ${X86_64_EXTRAS}$( (( NO_UPGRADE )) && echo '; --no-upgrade'))"
@@ -4249,7 +4204,7 @@ if [[ ${ARCH} == aarch64 ]]; then
 fi
 # --no-upgrade resolves upstream releases only when a tool is still missing.
 if (( ! NO_UPGRADE )) || ! tool_present antigravity || ! tool_present agy \
-    || ! tool_present goose-desktop || ! tool_present zed; then
+    || ! tool_present zed; then
   log "Resolving latest verified native developer-tool releases"
   resolve_native_tool_releases
 fi
@@ -4258,15 +4213,12 @@ log "Antigravity 2.0+ desktop + CLI"
 keep_installed antigravity || install_antigravity_desktop
 keep_installed agy || install_antigravity_cli
 
-log "OpenCode retirement (replaced by goose and Crush)"
+# Crush, which replaces both, is a package from Charm's signed repository
+# (step 3).
+log "OpenCode retirement (replaced by Crush)"
 remove_legacy_opencode_fedora
-
-# goose's installer tracks upstream's stable channel; the desktop app comes
-# from the same release line, verified against GitHub's published digest.
-# Crush is a package from Charm's signed repository (step 3).
-log "goose CLI (official installer) + goose Desktop (verified official release)"
-keep_installed goose || install_goose_cli
-keep_installed goose-desktop || install_goose_desktop
+log "goose retirement (CLI and Desktop)"
+remove_goose_fedora
 
 # OpenAI's supported standalone installer resolves the current native release
 # and validates its published checksums before activating it under ~/.local.
@@ -4288,7 +4240,7 @@ remove_legacy_claude_rpm
 log "Zed (verified official native release)"
 keep_installed zed || install_zed
 
-for command_name in agy antigravity carryout claude code codex crossdock crush goose zed; do
+for command_name in agy antigravity carryout claude code codex crossdock crush zed; do
   PATH="${HOME}/.local/bin:${PATH}" command -v "${command_name}" >/dev/null \
     || die "expected workstation command is unavailable: ${command_name}"
 done

@@ -456,14 +456,13 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   before removing mkinitcpio, then enables services and GDM settings. The AI tools then
   come from self-updating native installs, as on Fedora: the Antigravity 2.0+ AppImage
   (user-owned under `/opt/Antigravity`, mounted through `fuse2`) and its CLI from the
-  checksummed vendor manifests, and Claude Code, Codex CLI, and the goose CLI from
-  their official installers under `~/.local/bin`; reruns keep a copy that updated
-  itself. The `antigravity`, `antigravity-cli`, `claude-code`, and `openai-codex`
-  packages they replace are removed. goose Desktop has no Arch package upstream, so it
-  is the system Flatpak bundle from the latest stable `aaif-goose/goose` release
-  (SHA-256-checked against the GitHub asset digest; its runtimes come from flathub),
-  reinstalled when a newer release appears. AUR work is last: a self-bootstrapped `yay` interactively presents
-  PKGBUILD diffs, updates installed AUR packages (including VCS/devel packages), and
+  checksummed vendor manifests, and Claude Code and Codex CLI from their official
+  installers under `~/.local/bin`; reruns keep a copy that updated itself. The
+  `antigravity`, `antigravity-cli`, `claude-code`, and `openai-codex` packages they
+  replace are removed. goose is retired: `~/.local/bin/goose` and the goose Desktop
+  Flatpak (`io.github.block.Goose`) that earlier runs installed are removed, and its
+  config and sessions stay. AUR work is last: a self-bootstrapped `yay` interactively
+  presents PKGBUILD diffs, updates installed AUR packages (including VCS/devel packages), and
   installs the requested set, including Charm's own `crush-bin` for Crush (a CLI;
   Charm ships no desktop app). Arch's signed repositories provide Code OSS and Zed.
   The script removes VSCodium, Antigravity IDE, any installed Antigravity 1.x
@@ -517,12 +516,11 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   Installs `dnf5-plugin-automatic` and enables `dnf5-automatic.timer` immediately,
   with the controller setup's `apply_updates = yes` and `reboot = when-needed`
   policy in `/etc/dnf/automatic.conf`.
-  Antigravity 2.0+ and its CLI, goose Desktop, and Zed resolve the latest stable native
-  artifacts and their published checksums on each run; Codex, Claude Code, and the
-  goose CLI use OpenAI's, Anthropic's, and goose's native installers under
-  `~/.local/bin` (goose non-interactively; `goose update` also refreshes it). goose
-  Desktop is upstream's Fedora RPM on x86_64; its arm64 RPM is not installable on
-  aarch64, so aarch64 gets the system Flatpak bundle from the same release. Crush (a
+  Antigravity 2.0+ and its CLI, and Zed resolve the latest stable native artifacts and
+  their published checksums on each run; Codex and Claude Code use OpenAI's and
+  Anthropic's native installers under `~/.local/bin`. goose is retired:
+  `~/.local/bin/goose` and the goose Desktop RPM (`Goose`) or Flatpak that earlier runs
+  installed are removed, and its config and sessions stay. Crush (a
   CLI; Charm ships no desktop app) comes from Charm's signed repository and updates
   with DNF. OpenCode is purged: the script-managed `~/.local/bin/opencode`, any OpenCode
   CLI/desktop RPM, and every native install (as on Arch: `~/.opencode/bin`, the
@@ -592,13 +590,10 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   updates itself. Claude Code, Codex CLI, and the Antigravity CLI come from each
   vendor's official per-user `install.ps1` so they update themselves; once a native
   command runs, the `Anthropic.ClaudeCode`, `OpenAI.Codex`, or `Google.AntigravityCLI`
-  WinGet package it replaces is uninstalled. The goose CLI comes from goose's official
-  `download_cli.ps1` (non-interactive, `%USERPROFILE%\.local\bin`, put on the user PATH;
-  `goose update` refreshes it), and Goose Desktop from the latest stable
-  `aaif-goose/goose` release's `Goose-win32-x64.zip`, SHA-256-checked against the GitHub
-  asset digest and unpacked to `%LOCALAPPDATA%\Programs\Goose` with a Start menu
-  shortcut; that zip build does not update itself, so each run replaces it when a newer
-  release exists. Goose publishes x64 Windows builds only, so both are skipped on ARM64.
+  WinGet package it replaces is uninstalled. goose is retired: the goose CLI
+  (`%USERPROFILE%\.local\bin\goose.exe`) and Goose Desktop
+  (`%LOCALAPPDATA%\Programs\Goose` and its Start menu shortcut) that earlier runs
+  installed are removed, and its settings stay.
   Crush (CLI only; there is no Crush desktop app) comes from Charm's
   `charmbracelet.crush` WinGet package. PowerShell 7 must be the MSI
   (`C:\Program Files\PowerShell\7`), not the Microsoft Store package: Codex's Windows

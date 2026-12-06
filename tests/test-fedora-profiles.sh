@@ -130,8 +130,11 @@ test_profile_selection() {
           copr:copr.fedorainfracloud.org:jmsqrd:carryout charm; do
         has_line "${item}" "${repos}" || fail "${arch}/${profile}: omits core repo ${item}"
       done
-      for item in antigravity agy goose goose-desktop claude codex zed speedtest; do
+      for item in antigravity agy claude codex zed speedtest; do
         has_line "${item}" "${tools}" || fail "${arch}/${profile}: omits tool ${item}"
+      done
+      for item in goose goose-desktop; do
+        ! has_line "${item}" "${tools}" || fail "${arch}/${profile}: still installs retired ${item}"
       done
       # Claude Code self-updates natively; its RPM repo and the unused NVIDIA repo are retired.
       for item in claude-code rpmfusion-nonfree-nvidia-driver; do

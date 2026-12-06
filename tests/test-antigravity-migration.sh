@@ -87,15 +87,14 @@ test_arch_developer_catalog() (
   done
   array_contains crush-bin "${PKGS_AUR[@]}" \
     || fail "Arch AUR set omits Charm's crush-bin package"
-  [[ ${GOOSE_CLI_INSTALLER_URL} == https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh \
-     && ${GOOSE_RELEASE_API} == https://api.github.com/repos/aaif-goose/goose/releases/latest \
-     && ${GOOSE_DESKTOP_ASSET} == io.github.block.Goose_stable_x86_64.flatpak ]] \
-    || fail 'Arch goose does not use the official installer and release bundle'
+  ! declare -F install_goose_cli install_goose_desktop >/dev/null \
+    && [[ -z ${GOOSE_CLI_INSTALLER_URL:-}${GOOSE_RELEASE_API:-}${GOOSE_DESKTOP_ASSET:-} ]] \
+    || fail 'Arch still installs the retired goose CLI or Desktop'
   ! array_contains vscodium-bin "${PKGS_OFFICIAL[@]}" \
     || fail 'Arch official package set still requests VSCodium'
   ! array_contains vscodium-bin "${PKGS_AUR[@]}" \
     || fail 'Arch AUR set still requests VSCodium'
-  grep -Fq 'for command_name in carryout claude code codex crossdock crush goose zed' \
+  grep -Fq 'for command_name in carryout claude code codex crossdock crush zed' \
     "${REPO_ROOT}/setup-arch-workstation.sh" \
     || fail 'Arch does not enforce all requested developer-command postconditions'
 )
@@ -111,7 +110,7 @@ test_arch_native_flow_order() (
     $0 ~ /^ *install_claude_cli$/ { claude = NR }
     $0 ~ /^ *install_codex_cli$/ { codex = NR }
     $0 == "remove_retired_ai_pkgs_arch antigravity-cli claude-code openai-codex" { cli = NR }
-    $0 ~ /^ *install_goose_desktop$/ { goose = NR }
+    $0 == "remove_goose_arch" { goose = NR }
     $0 == "purge_opencode_arch" { opencode = NR }
     $0 == "sudo -k" { aur = NR }
     END { exit !(opencode && opencode < pkg && pkg && pkg < desktop && desktop < cli \
@@ -280,7 +279,7 @@ setup_arch_native_fixture() {
   local tool
   printf '#!/bin/sh\nexit 0\n' >"${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage"
   chmod 0755 "${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage"
-  for tool in agy claude codex goose; do
+  for tool in agy claude codex; do
     printf '#!/bin/sh\nexit 0\n' >"${HOME}/.local/bin/${tool}"
     chmod 0755 "${HOME}/.local/bin/${tool}"
   done
@@ -291,7 +290,7 @@ test_arch_verify_good() (
   setup_arch_native_fixture good
   pacman() { [[ $1 == -Q ]] || return 97; return 1; }
   command() { [[ $1 == -v && $2 == antigravity ]]; }
-  flatpak() { [[ $* == "info --system ${GOOSE_DESKTOP_FLATPAK}" ]]; }
+  flatpak() { fail "verification queried flatpak: $*"; }
   verify_native_ai_tools_arch
 )
 
@@ -310,12 +309,10 @@ test_arch_verify_rejection() {
     command() {
       [[ $1 == -v && $2 == antigravity && ${scenario} != missing-desktop-command ]]
     }
-    flatpak() { [[ ${scenario} != missing-goose-desktop ]]; }
     case ${scenario} in
       missing-appimage) rm -f -- "${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage" ;;
       missing-cli) rm -f -- "${HOME}/.local/bin/agy" ;;
       missing-claude) rm -f -- "${HOME}/.local/bin/claude" ;;
-      missing-goose) rm -f -- "${HOME}/.local/bin/goose" ;;
       broken-cli) printf '#!/bin/sh\nexit 1\n' >"${HOME}/.local/bin/agy" ;;
     esac
     verify_native_ai_tools_arch
@@ -329,14 +326,10 @@ test_fedora_release_sources() (
      && -z ${ANTIGRAVITY_DESKTOP_SHA512} && -z ${ANTIGRAVITY_CLI_VERSION} \
      && -z ${ANTIGRAVITY_CLI_URL} && -z ${ANTIGRAVITY_CLI_ARCHIVE_SHA512} ]] \
     || fail 'Fedora still hard-codes an Antigravity desktop or CLI release'
-  [[ -z ${GOOSE_DESKTOP_VERSION} && -z ${GOOSE_DESKTOP_URL} \
-     && -z ${GOOSE_DESKTOP_SHA256} && -z ${ZED_VERSION} \
-     && -z ${ZED_URL} && -z ${ZED_ARCHIVE_SHA256} ]] \
-    || fail 'Fedora still hard-codes a goose Desktop or Zed release'
+  [[ -z ${ZED_VERSION} && -z ${ZED_URL} && -z ${ZED_ARCHIVE_SHA256} ]] \
+    || fail 'Fedora still hard-codes a Zed release'
   [[ ${ANTIGRAVITY_DESKTOP_MANIFEST_BASE} == https://* \
      && ${ANTIGRAVITY_CLI_MANIFEST_BASE} == https://* \
-     && ${GOOSE_RELEASE_API} == https://api.github.com/repos/aaif-goose/goose/releases/latest \
-     && ${GOOSE_CLI_INSTALLER_URL} == https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh \
      && ${ZED_RELEASE_API} == https://api.github.com/repos/zed-industries/zed/releases/latest ]] \
     || fail 'Fedora latest-release metadata sources are missing or non-HTTPS'
   [[ ${SPEEDTEST_VERSION} == 1.2.0 \
@@ -418,8 +411,11 @@ test_fedora_developer_catalog() (
     && grep -qx 'baseurl=https://repo.charm.sh/yum/' "${repo}" \
     && grep -Fqx "gpgkey=${CHARM_KEY_URL}" "${repo}" \
     || fail "Charm's repository is not the signed HTTPS repo Charm documents"
-  declare -f install_goose_cli | grep -Fq 'goose" --version' \
-    || fail 'Fedora goose installer lacks a runnable-command postcondition'
+  ! declare -F install_goose_cli install_goose_desktop >/dev/null \
+    && [[ -z ${GOOSE_CLI_INSTALLER_URL:-}${GOOSE_RELEASE_API:-} ]] \
+    || fail 'Fedora still installs the retired goose CLI or Desktop'
+  ! array_contains goose "${SELECTED_TOOLS[@]}" && ! array_contains goose-desktop "${SELECTED_TOOLS[@]}" \
+    || fail 'Fedora still selects goose as a native tool'
 
   [[ ${CODEX_INSTALLER_URL} == https://chatgpt.com/codex/install.sh ]] \
     || fail 'Fedora Codex CLI does not use the official native installer URL'
@@ -427,7 +423,7 @@ test_fedora_developer_catalog() (
     || fail 'Fedora Codex installer lacks a runnable-command postcondition'
   declare -f install_zed | grep -Fq 'zed" --version' \
     || fail 'Fedora Zed installer lacks a runnable-command postcondition'
-  grep -Fq 'for command_name in agy antigravity carryout claude code codex crossdock crush goose zed' \
+  grep -Fq 'for command_name in agy antigravity carryout claude code codex crossdock crush zed' \
     "${REPO_ROOT}/setup-fedora-workstation.sh" \
     || fail 'Fedora does not enforce all requested developer-command postconditions'
 )
@@ -476,20 +472,6 @@ test_fedora_key_fingerprint_enforcement() (
   [[ ${rc} == 1 ]] || fail 'Fedora accepted a signing key with the wrong fingerprint'
 )
 
-test_fedora_goose_artifacts() (
-  load_helpers setup-fedora-workstation.sh
-  select_fedora_artifacts x86_64
-  [[ ${GOOSE_DESKTOP_ASSET} == 'Goose-{version}-1.x86_64.rpm' ]] \
-    || fail 'Fedora x86_64 goose Desktop is not the upstream RPM'
-  # Upstream's arm64 RPM is not installable on aarch64; its Flatpak bundle is.
-  select_fedora_artifacts aarch64
-  [[ ${GOOSE_DESKTOP_ASSET} == io.github.block.Goose_stable_aarch64.flatpak ]] \
-    || fail 'Fedora aarch64 goose Desktop is not the upstream Flatpak bundle'
-  [[ -z ${GOOSE_DESKTOP_VERSION} && -z ${GOOSE_DESKTOP_URL} \
-     && -z ${GOOSE_DESKTOP_SHA256} ]] \
-    || fail 'goose Desktop architecture selection unexpectedly hard-codes a release'
-)
-
 test_fedora_zed_artifacts() (
   load_helpers setup-fedora-workstation.sh
   local test_arch expected_zed_arch
@@ -523,10 +505,6 @@ test_fedora_dynamic_release_resolution() (
         printf '%s\n' \
           '{"version":"3.4.5","url":"https://storage.googleapis.com/antigravity-public/antigravity-cli/3.4.5-456/linux-x64/cli_linux_x64.tar.gz","sha512":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","published":"additive fixture field"}'
         ;;
-      "${GOOSE_RELEASE_API}")
-        printf '%s\n' \
-          '{"draft":false,"prerelease":false,"immutable":false,"tag_name":"v9.8.7","assets":[{"name":"Goose-9.8.7-1.arm64.rpm","browser_download_url":"https://github.com/aaif-goose/goose/releases/download/v9.8.7/Goose-9.8.7-1.arm64.rpm","digest":"sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},{"name":"Goose-9.8.7-1.x86_64.rpm","browser_download_url":"https://github.com/aaif-goose/goose/releases/download/v9.8.7/Goose-9.8.7-1.x86_64.rpm","digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}]}'
-        ;;
       "${ZED_RELEASE_API}")
         printf '%s\n' \
           '{"draft":false,"prerelease":false,"immutable":true,"tag_name":"v7.6.5","assets":[{"name":"zed-linux-x86_64.tar.gz","browser_download_url":"https://github.com/zed-industries/zed/releases/download/v7.6.5/zed-linux-x86_64.tar.gz","digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}]}'
@@ -544,10 +522,6 @@ test_fedora_dynamic_release_resolution() (
   [[ ${ANTIGRAVITY_CLI_VERSION} == 3.4.5 \
      && ${ANTIGRAVITY_CLI_ARCHIVE_SHA512} == $(printf 'b%.0s' {1..128}) ]] \
     || fail 'Fedora did not resolve the Antigravity CLI manifest exactly'
-  [[ ${GOOSE_DESKTOP_VERSION} == 9.8.7 \
-     && ${GOOSE_DESKTOP_URL} == https://github.com/aaif-goose/goose/releases/download/v9.8.7/Goose-9.8.7-1.x86_64.rpm \
-     && ${GOOSE_DESKTOP_SHA256} == $(printf 'c%.0s' {1..64}) ]] \
-    || fail 'Fedora did not bind goose Desktop to one stable release asset and digest'
   [[ ${ZED_VERSION} == 7.6.5 \
      && ${ZED_URL} == https://github.com/zed-industries/zed/releases/download/v7.6.5/zed-linux-x86_64.tar.gz \
      && ${ZED_ARCHIVE_SHA256} == $(printf 'd%.0s' {1..64}) ]] \
@@ -901,158 +875,56 @@ EOF
     || fail 'the Antigravity launcher does not reference the bundled icon'
 )
 
-# A stand-in for goose's installer: records the environment the official one
-# would see, then installs a runnable goose into GOOSE_BIN_DIR.
-goose_installer_fixture() {
-  cat <<'EOF'
-#!/usr/bin/env bash
-set -eu
-printf 'cwd=%s\nconfigure=%s\nbin=%s\npath=%s\nstdin_tty=%s\n' "$PWD" "${CONFIGURE:-}" \
-  "${GOOSE_BIN_DIR:-}" "$PATH" "$([ -t 0 ] && echo yes || echo no)" >"${GOOSE_RECORD}"
-mkdir -p "${GOOSE_BIN_DIR}"
-printf '#!/bin/sh\necho "goose 9.8.7"\n' >"${GOOSE_BIN_DIR}/goose"
-chmod 0755 "${GOOSE_BIN_DIR}/goose"
-EOF
-}
-
-test_goose_cli_installer() (
-  local script=$1
+# goose is retired: each script removes the native CLI (and an installer's
+# leftover goose.old), the Desktop RPM (Fedora) or Flatpak bundle and the
+# bundle's release marker, keeps goose's config, and then converges.
+test_goose_removal() (
+  local script=$1 remove=$2
   load_helpers "${script}"
-  WORK_DIR=${TEST_ROOT}/goose-cli-${script%.sh}/work
-  HOME=${TEST_ROOT}/goose-cli-${script%.sh}/home
-  export GOOSE_RECORD=${TEST_ROOT}/goose-cli-${script%.sh}/record
-  install -d "${WORK_DIR}" "${HOME}"
-  curl() {
-    local output='' url=''
-    while (( $# )); do
-      case $1 in
-        -o) output=$2; shift 2 ;;
-        https://*) url=$1; shift ;;
-        *) shift ;;
-      esac
-    done
-    [[ ${url} == "${GOOSE_CLI_INSTALLER_URL}" ]] \
-      || fail "goose installer was fetched from ${url}"
-    goose_installer_fixture >"${output}"
+  local root=${TEST_ROOT}/goose-removal-${script%.sh}
+  local home=${root}/home calls=${root}/calls rpm_installed=0 flatpak_installed=1
+  [[ ${script} == setup-fedora-workstation.sh ]] && rpm_installed=1
+  GOOSE_DESKTOP_MARKER=${root}/state/lan-ipxe/goose-desktop.release
+  install -d "${home}/.local/bin" "${home}/.config/goose" "${GOOSE_DESKTOP_MARKER%/*}"
+  printf 'goose\n' >"${home}/.local/bin/goose"
+  printf 'goose\n' >"${home}/.local/bin/goose.old"
+  printf 'codex\n' >"${home}/.local/bin/codex"
+  printf 'GOOSE_PROVIDER: anthropic\n' >"${home}/.config/goose/config.yaml"
+  printf 'version=1.61.1\n' >"${GOOSE_DESKTOP_MARKER}"
+  : >"${calls}"
+  rpm() {
+    [[ $* == "-q --quiet -- Goose" ]] || fail "unexpected rpm query: $*"
+    (( rpm_installed ))
   }
-  install_goose_cli >/dev/null
-  [[ -x ${HOME}/.local/bin/goose ]] || fail "${script}: goose was not installed"
-  grep -Fxq "cwd=${WORK_DIR}" "${GOOSE_RECORD}" \
-    || fail "${script}: goose installer did not run from the scratch directory"
-  grep -Fxq 'configure=false' "${GOOSE_RECORD}" \
-    || fail "${script}: goose installer would start interactive configuration"
-  grep -Fxq "bin=${HOME}/.local/bin" "${GOOSE_RECORD}" \
-    || fail "${script}: goose installer targets the wrong bin directory"
-  grep -q "^path=${HOME}/.local/bin:" "${GOOSE_RECORD}" \
-    || fail "${script}: ~/.local/bin is not on PATH, so the installer would edit shell rc files"
-  grep -Fxq 'stdin_tty=no' "${GOOSE_RECORD}" \
-    || fail "${script}: goose installer kept the interactive terminal"
-)
-
-setup_goose_desktop_release() {
-  GOOSE_DESKTOP_VERSION=9.8.7
-  GOOSE_DESKTOP_URL=https://github.com/aaif-goose/goose/releases/download/v9.8.7/${GOOSE_DESKTOP_ASSET//\{version\}/9.8.7}
-  GOOSE_DESKTOP_SHA256=$(printf 'goose desktop fixture\n' | sha256sum)
-  GOOSE_DESKTOP_SHA256=${GOOSE_DESKTOP_SHA256%% *}
-}
-
-goose_desktop_curl() {
-  local output=''
-  while (( $# )); do
-    if [[ $1 == -o ]]; then output=$2; shift 2; else shift; fi
-  done
-  [[ -n ${output} ]] || fail 'goose Desktop download did not specify an output file'
-  printf 'goose desktop fixture\n' >"${output}"
-}
-
-test_fedora_goose_desktop_rpm() (
-  load_helpers setup-fedora-workstation.sh
-  select_fedora_artifacts x86_64
-  setup_goose_desktop_release
-  WORK_DIR=${TEST_ROOT}/goose-rpm/work
-  install -d "${WORK_DIR}"
-  local installed_version=9.8.6 installs=0
-  installed_rpm_version() {
-    [[ $1 == Goose ]] || fail "unexpected RPM version query: $1"
-    printf '%s' "${installed_version}"
-  }
-  curl() { goose_desktop_curl "$@"; }
-  sudo() {
-    [[ $* == "dnf -y install ${WORK_DIR}/Goose-9.8.7-1.x86_64.rpm" && -f $4 ]] \
-      || fail "unexpected goose Desktop RPM install: $*"
-    (( installs += 1 ))
-    installed_version=9.8.7
-  }
-  install_goose_desktop >/dev/null
-  (( installs == 1 )) || fail 'an outdated goose Desktop RPM was not upgraded once'
-  curl() { fail 'a converged goose Desktop RPM attempted a download'; }
-  install_goose_desktop >/dev/null
-  (( installs == 1 )) || fail 'a converged goose Desktop RPM was reinstalled'
-)
-
-test_goose_desktop_flatpak() (
-  local script=$1
-  load_helpers "${script}"
-  if [[ ${script} == setup-fedora-workstation.sh ]]; then
-    select_fedora_artifacts aarch64
-  fi
-  setup_goose_desktop_release
-  WORK_DIR=${TEST_ROOT}/goose-flatpak-${script%.sh}/work
-  GOOSE_DESKTOP_MARKER=${TEST_ROOT}/goose-flatpak-${script%.sh}/state/goose-desktop.release
-  install -d "${WORK_DIR}"
-  local present=0 installs=0 remotes=0
   flatpak() {
-    [[ $* == "info --system ${GOOSE_DESKTOP_FLATPAK}" ]] \
-      || fail "unexpected flatpak query: $*"
-    (( present ))
+    [[ $* == "info --system io.github.block.Goose" ]] || fail "unexpected flatpak query: $*"
+    (( flatpak_installed ))
   }
-  curl() { goose_desktop_curl "$@"; }
   sudo() {
+    printf '%s\n' "$*" >>"${calls}"
     case $* in
-      'flatpak remote-add --if-not-exists --system flathub https://flathub.org/repo/flathub.flatpakrepo')
-        (( remotes += 1 )) ;;
-      "flatpak install -y --system --noninteractive --bundle ${WORK_DIR}/${GOOSE_DESKTOP_ASSET}")
-        [[ -f ${WORK_DIR}/${GOOSE_DESKTOP_ASSET} ]] || fail 'bundle was installed before download'
-        (( installs += 1 ))
-        present=1 ;;
-      *) fail "unexpected privileged goose Desktop step: $*" ;;
+      'dnf -y remove Goose') rpm_installed=0 ;;
+      'flatpak uninstall -y --system --noninteractive io.github.block.Goose') flatpak_installed=0 ;;
+      *) fail "unexpected privileged goose removal step: $*" ;;
     esac
   }
-  install_goose_desktop >/dev/null
-  (( installs == 1 && remotes == 1 )) \
-    || fail "${script}: goose Desktop bundle was not installed once with flathub available"
-  grep -Fxq 'version=9.8.7' "${GOOSE_DESKTOP_MARKER}" \
-    && grep -Fxq "sha256=${GOOSE_DESKTOP_SHA256}" "${GOOSE_DESKTOP_MARKER}" \
-    || fail "${script}: goose Desktop release marker does not record the verified bundle"
-  curl() { fail "${script}: a converged goose Desktop bundle attempted a download"; }
-  install_goose_desktop >/dev/null
-  (( installs == 1 )) || fail "${script}: a converged goose Desktop bundle was reinstalled"
+  [[ $(goose_leftovers "${home}" | wc -l) == $(( 4 + rpm_installed )) ]] \
+    || fail "${script}: goose leftovers miss something: $(goose_leftovers "${home}")"
+  "${remove}" "${home}" >/dev/null
+  local expected='flatpak uninstall -y --system --noninteractive io.github.block.Goose'
+  [[ ${script} == setup-fedora-workstation.sh ]] && expected=$'dnf -y remove Goose\n'${expected}
+  [[ $(<"${calls}") == "${expected}" ]] \
+    || fail "${script}: unexpected goose Desktop removal: $(<"${calls}")"
+  [[ ! -e ${home}/.local/bin/goose && ! -e ${home}/.local/bin/goose.old \
+     && ! -e ${GOOSE_DESKTOP_MARKER} ]] \
+    || fail "${script}: goose CLI or Desktop marker left behind"
+  [[ -f ${home}/.local/bin/codex && -f ${home}/.config/goose/config.yaml ]] \
+    || fail "${script}: goose removal touched another tool or goose's config"
+  [[ -z $(goose_leftovers "${home}") ]] || fail "${script}: goose leftovers still reported"
+  : >"${calls}"
+  [[ $("${remove}" "${home}") == *'goose: absent'* && ! -s ${calls} ]] \
+    || fail "${script}: goose removal is not idempotent"
 )
-
-test_goose_desktop_checksum_rejection() {
-  local script=$1 arch=$2 rc=0
-  local mutated=${TEST_ROOT}/bad-goose-${script%.sh}-${arch}/mutated
-  (
-    load_helpers "${script}"
-    if [[ ${script} == setup-fedora-workstation.sh ]]; then
-      select_fedora_artifacts "${arch}"
-    fi
-    setup_goose_desktop_release
-    GOOSE_DESKTOP_SHA256=$(printf '0%.0s' {1..64})
-    WORK_DIR=${TEST_ROOT}/bad-goose-${script%.sh}-${arch}/work
-    GOOSE_DESKTOP_MARKER=${TEST_ROOT}/bad-goose-${script%.sh}-${arch}/marker
-    install -d "${WORK_DIR}"
-    installed_rpm_version() { :; }
-    flatpak() { return 1; }
-    curl() { goose_desktop_curl "$@"; }
-    # Record instead of failing, so only the checksum check can end the run.
-    sudo() { printf 'sudo %s\n' "$*" >>"${mutated}"; }
-    put_file() { printf 'put_file %s\n' "$*" >>"${mutated}"; }
-    install_goose_desktop
-  ) >/dev/null 2>&1 || rc=$?
-  [[ ${rc} == 1 && ! -e ${mutated} ]] \
-    || fail "${script} (${arch}) accepted a corrupt goose Desktop download"
-}
 
 # What OpenCode's official installer and desktop AppImage leave in a home:
 # the PATH lines it appends to shell startup files (bash and fish forms, one
@@ -1895,10 +1767,10 @@ main() {
   printf 'PASS Arch legacy Antigravity 1.x/IDE purge convergence\n'
   test_arch_verify_good
   for scenario in aur-package legacy-ide rpm-claude missing-appimage missing-cli \
-    missing-claude missing-goose missing-goose-desktop missing-desktop-command broken-cli; do
+    missing-claude missing-desktop-command broken-cli; do
     test_arch_verify_rejection "${scenario}"
   done
-  printf 'PASS Arch native Antigravity/CLI/Claude/Codex/goose postconditions\n'
+  printf 'PASS Arch native Antigravity/CLI/Claude/Codex postconditions\n'
   test_arch_native_flow_order
   test_arch_retired_package_removal
   printf 'PASS Arch pacman/AUR AI package retirement and ordering\n'
@@ -1908,8 +1780,6 @@ main() {
   printf 'PASS Fedora signed developer-package repositories and command postconditions\n'
   test_fedora_key_fingerprint_enforcement
   printf 'PASS Fedora signing-key fingerprint enforcement\n'
-  test_fedora_goose_artifacts
-  printf 'PASS Fedora x86_64 RPM / aarch64 Flatpak goose Desktop artifact selection\n'
   test_fedora_zed_artifacts
   printf 'PASS Fedora x86_64/aarch64 Zed artifact selection\n'
   test_fedora_dynamic_release_resolution
@@ -1938,17 +1808,9 @@ main() {
   printf 'PASS Fedora self-updated Antigravity CLI preservation/replacement\n'
   test_fedora_appimage_icon_and_version
   printf 'PASS Fedora bundled launcher icon and embedded version extraction\n'
-  test_goose_cli_installer setup-fedora-workstation.sh
-  test_goose_cli_installer setup-arch-workstation.sh
-  printf 'PASS Fedora/Arch official goose CLI installer invocation\n'
-  test_fedora_goose_desktop_rpm
-  test_goose_desktop_flatpak setup-fedora-workstation.sh
-  test_goose_desktop_flatpak setup-arch-workstation.sh
-  printf 'PASS Fedora RPM / Fedora+Arch Flatpak goose Desktop install and convergence\n'
-  test_goose_desktop_checksum_rejection setup-fedora-workstation.sh x86_64
-  test_goose_desktop_checksum_rejection setup-fedora-workstation.sh aarch64
-  test_goose_desktop_checksum_rejection setup-arch-workstation.sh x86_64
-  printf 'PASS Fedora/Arch corrupt goose Desktop rejection\n'
+  test_goose_removal setup-fedora-workstation.sh remove_goose_fedora
+  test_goose_removal setup-arch-workstation.sh remove_goose_arch
+  printf 'PASS Fedora/Arch goose CLI/Desktop removal convergence (config kept)\n'
   test_fedora_game_repo_pkgs
   printf 'PASS Fedora game-packages games, Flatpak retirement and off-LAN fallback\n'
   test_fedora_opencode_purge

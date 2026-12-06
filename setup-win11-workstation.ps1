@@ -46,9 +46,11 @@ as presence-only or -NoUpgrade is given.
      (SST.opencode, SST.OpenCodeDesktop) and any native OpenCode install
      (%USERPROFILE%\.opencode\bin with its PATH entry and Git Bash rc lines,
      or a desktop app installed directly from opencode.ai) are removed in
-     favor of Goose and
-     Crush (charmbracelet.crush, Charm's own WinGet package; Crush has no
-     desktop app). An update whose installer technology changed (LLVM 23
+     favor of Crush (charmbracelet.crush, Charm's own WinGet package; Crush
+     has no desktop app). goose is retired too: its CLI
+     (%USERPROFILE%\.local\bin\goose.exe) and Goose Desktop
+     (%LOCALAPPDATA%\Programs\Goose and its Start menu shortcut) are removed;
+     its settings stay. An update whose installer technology changed (LLVM 23
      moved from NSIS to MSI) is applied as an uninstall plus a fresh
      install, as winget requires. PowerShell 7 is not a WinGet package: it
      is the LTS MSI from the PowerShell/PowerShell GitHub release that
@@ -64,20 +66,13 @@ as presence-only or -NoUpgrade is given.
      results count as success; any other failure is reported at the end
      (exit code 1) without stopping the run, so one broken installer never
      blocks the rest.
-  4. Claude Code, Codex CLI, the Antigravity CLI and the goose CLI from each
-     vendor's official per-user installer, so they update themselves in
-     place. The WinGet packages they replace (Anthropic.ClaudeCode,
-     OpenAI.Codex, Google.AntigravityCLI) are uninstalled once the native
-     command runs. goose publishes x64 Windows builds only, so it is skipped
-     on ARM64.
-  5. Goose Desktop from the latest stable aaif-goose/goose release: the
-     official Goose-win32-x64.zip, SHA-256 checked against the GitHub asset
-     digest, unpacked per user under %LOCALAPPDATA%\Programs\Goose with a
-     Start menu shortcut. The zip build does not update itself, so each run
-     replaces it when a newer release exists. x64 only; skipped on ARM64.
-  6. Rust through rustup only: a stable default toolchain (only when none is
+  4. Claude Code, Codex CLI and the Antigravity CLI from each vendor's
+     official per-user installer, so they update themselves in place. The
+     WinGet packages they replace (Anthropic.ClaudeCode, OpenAI.Codex,
+     Google.AntigravityCLI) are uninstalled once the native command runs.
+  5. Rust through rustup only: a stable default toolchain (only when none is
      configured) with rustfmt, clippy and rust-analyzer.
-  7. GooGet from jm2/googet's v3.5.0-rc2 GitHub release (the portable zip
+  6. GooGet from jm2/googet's v3.5.0-rc2 GitHub release (the portable zip
      for this architecture, SHA-256 pinned in this script), installed to
      %ProgramData%\GooGet the way googet's own install.ps1 does (GooGetRoot,
      machine PATH, ACLs), except that the root is created already locked and
@@ -112,7 +107,7 @@ of it; a game GooGet cannot fit still fails on its own.
 .PARAMETER Check
 Read-only state check: report CURRENT/DRIFT for OpenSSH, Hyper-V (with
 -HyperV), every package in the profile, legacy packages, the native CLIs,
-Goose Desktop, the Rust toolchain, and GooGet with its repo. Exits 2 when anything drifted. Requires Windows and winget.
+goose leftovers, the Rust toolchain, and GooGet with its repo. Exits 2 when anything drifted. Requires Windows and winget.
 
 .PARAMETER DryRun
 Offline, read-only plan: print every step and WinGet ID the profile would
@@ -120,7 +115,7 @@ apply without querying or changing anything. Runs on any PowerShell host.
 
 .PARAMETER NoUpgrade
 Install missing packages only; skip upgrade checks of installed packages,
-native CLI and Goose Desktop refreshes, the rustup toolchain update, and
+native CLI refreshes, the rustup toolchain update, and
 GooGet release changes.
 
 .PARAMETER HyperV
@@ -264,7 +259,7 @@ $WingetPresenceOnlyPackages = @(
 $WingetLegacyPackages = @(
     'Google.AntigravityIDE'
     'VSCodium.VSCodium'
-    # OpenCode CLI and desktop are replaced by Goose and Crush.
+    # OpenCode CLI and desktop are replaced by Crush.
     'SST.opencode'
     'SST.OpenCodeDesktop'
     # Standalone Rust installers conflict with the rustup-managed toolchain.
@@ -341,27 +336,15 @@ $NativeCliTools = @(
         WingetId = 'Google.AntigravityCLI'
         Environment = @{}
     }
-    @{
-        # The URL goose's install docs give; `goose update` refreshes it in place.
-        # Its default GOOSE_BIN_DIR is %USERPROFILE%\.local\bin. Upstream ships
-        # x64 Windows builds only and the installer rejects ARM64.
-        Name = 'goose CLI'
-        Installer = 'https://raw.githubusercontent.com/aaif-goose/goose/main/download_cli.ps1'
-        Root = 'USERPROFILE'
-        RelativePath = '.local\bin\goose.exe'
-        Architectures = @('AMD64')
-        AddToUserPath = $true
-        Environment = @{ CONFIGURE = 'false' }
-    }
 )
 
-# Goose Desktop: Windows releases ship only the portable Goose-win32-x64.zip,
-# which does not update itself, so apply replaces it whenever the latest
-# stable release differs from the recorded one.
-$GooseRepo = 'aaif-goose/goose'
-$GooseDesktopAsset = 'Goose-win32-x64.zip'
-$GooseDesktopArchitectures = @('AMD64')
-$GooseDesktopMarkerName = '.lan-ipxe-release'
+# goose is retired. Earlier runs installed its CLI with goose's
+# download_cli.ps1 (the zip holds goose.exe alone) and unpacked Goose Desktop's
+# release zip per user with a Start menu shortcut; apply removes them.
+# goose's settings (%APPDATA%\Block\goose) stay.
+$GooseCliRelativePath = '.local\bin\goose.exe'
+$GooseDesktopRelativePath = 'Programs\Goose'
+$GooseShortcutName = 'Goose.lnk'
 
 # Ventoy (core): the latest stable ventoy/Ventoy release's
 # ventoy-X.Y.Z-windows.zip, SHA-256 checked against the release's sha256.txt
@@ -1104,8 +1087,8 @@ function Invoke-NativeCliInstaller {
         # would shadow Windows' bsdtar and read "C:\..." as a remote host.
         $savedPath = $env:Path
         $env:Path = (Join-Path $env:SystemRoot 'System32') + ";$env:Path"
-        # Some installers (goose) download their archive into the working
-        # directory; keep that inside the scratch directory.
+        # An installer that downloads into the working directory keeps its
+        # download inside the scratch directory.
         Push-Location -LiteralPath $dir
         # Vendor installers print UTF-8 (the Claude Code installer's ellipses and
         # check marks); read through the pipe with the console's legacy code page
@@ -1914,7 +1897,7 @@ function Invoke-OpenCodeNativePurge {
     return [pscustomobject]@{ Removed = @($removed); Failed = @($failed) }
 }
 
-#--- Release trees unpacked in place (Goose Desktop, Ventoy) ----------------
+#--- Release trees unpacked in place (Ventoy) -------------------------------
 # A release tree is staged at <root>.lan-ipxe-new and swapped in with two
 # renames, keeping the old tree at <root>.lan-ipxe-old until the new one is in
 # place.
@@ -1979,148 +1962,51 @@ function Install-StartMenuShortcut {
     $shortcut.Save()
 }
 
-#--- Goose Desktop (verified GitHub release zip) ----------------------------
-function Get-GooseDesktopRoot {
-    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { return $null }
-    return Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'Goose'
+#--- goose retirement --------------------------------------------------------
+# The per-user Start menu Programs folder (a function, so tests can stand in).
+function Get-StartMenuProgramsFolder {
+    return [Environment]::GetFolderPath('Programs')
 }
 
-# The release this script last unpacked, read from the marker beside Goose.exe;
-# $null when Goose Desktop is absent or was not installed by this script.
-function Get-GooseDesktopInstall {
-    $root = Get-GooseDesktopRoot
-    if (-not $root) { return $null }
-    $exe = Join-Path $root 'Goose.exe'
-    $marker = Join-Path $root $GooseDesktopMarkerName
-    if (-not (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $marker)) { return $null }
-    $fields = @{}
-    foreach ($line in @(Get-Content -LiteralPath $marker)) {
-        if ($line -match '^(?<Key>[a-z0-9-]+)=(?<Value>.*)$') { $fields[$Matches.Key] = $Matches.Value }
+# Paths of what earlier runs installed: the CLI, Goose Desktop's tree (with the
+# staging copies an interrupted update leaves beside it) and its shortcut.
+function Get-GoosePath {
+    $paths = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $paths += Join-Path $env:USERPROFILE $GooseCliRelativePath
     }
-    return [pscustomobject]@{ Version = [string]$fields['version']; Sha256 = [string]$fields['sha256']; Exe = $exe }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $root = Join-Path $env:LOCALAPPDATA $GooseDesktopRelativePath
+        $paths += @($root, "$root.lan-ipxe-new", "$root.lan-ipxe-old")
+    }
+    $programs = Get-StartMenuProgramsFolder
+    if (-not [string]::IsNullOrWhiteSpace($programs)) { $paths += Join-Path $programs $GooseShortcutName }
+    return $paths
 }
 
-# Pure selection over GitHub's latest-release JSON: one stable vX.Y.Z release
-# with exactly one $GooseDesktopAsset under its own download path and a
-# published SHA-256 digest.
-function Select-GooseDesktopAsset {
-    param([Parameter(Mandatory = $true)]$Release)
-    if ($Release.prerelease -or $Release.draft) {
-        throw "latest $GooseRepo release is not a stable release"
-    }
-    $tag = [string]$Release.tag_name
-    if ($tag -notmatch '^v(?<Version>\d+\.\d+\.\d+)$') {
-        throw "latest $GooseRepo release has an unsupported tag '$tag'"
-    }
-    $version = $Matches.Version
-    $asset = @($Release.assets | Where-Object { $_.name -eq $GooseDesktopAsset })
-    if ($asset.Count -ne 1) {
-        throw "release $tag lacks exactly one $GooseDesktopAsset"
-    }
-    $url = [string]$asset[0].browser_download_url
-    if ($url -ne "https://github.com/$GooseRepo/releases/download/$tag/$GooseDesktopAsset") {
-        throw "$GooseDesktopAsset URL is outside the expected GitHub release path"
-    }
-    $digest = [string]$asset[0].digest
-    if ($digest -notmatch '^sha256:(?<Hash>[0-9a-fA-F]{64})$') {
-        throw "$GooseDesktopAsset has no published SHA-256 digest"
-    }
-    return [pscustomobject]@{
-        Version = $version
-        Name = $GooseDesktopAsset
-        Url = $url
-        Sha256 = $Matches.Hash.ToLowerInvariant()
-    }
+# Read-only: the goose paths still present (for -Check).
+function Get-GooseLeftover {
+    return @(Get-GoosePath | Where-Object { Test-Path -LiteralPath $_ })
 }
 
-function Get-GooseDesktopRelease {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$GooseRepo/releases/latest" -Headers @{ 'User-Agent' = 'lan-ipxe-setup' }
-    return Select-GooseDesktopAsset -Release $release
-}
-
-# The unpacked app's root: the one directory holding Goose.exe beside the
-# Electron resources/ folder. The zip wraps it (dist-windows/) and also ships
-# the bundled CLI as resources\bin\goose.exe, which a case-insensitive name
-# match alone would pick up too.
-function Find-GooseDesktopAppDirectory {
-    param([Parameter(Mandatory = $true)][string]$Path)
-    $roots = @(Get-ChildItem -LiteralPath $Path -Recurse -File |
-        Where-Object { $_.Name -ieq 'Goose.exe' -and (Test-Path -LiteralPath (Join-Path $_.DirectoryName 'resources') -PathType Container) })
-    if ($roots.Count -ne 1) {
-        throw "the Goose Desktop archive does not contain exactly one Goose.exe app directory"
-    }
-    return $roots[0].DirectoryName
-}
-
-# Downloads and verifies the zip, unpacks it beside the install directory, and
-# swaps the new tree in only once it is complete (Switch-StagedTree).
-function Install-GooseDesktop {
-    param([Parameter(Mandatory = $true)]$Release)
-    $root = Get-GooseDesktopRoot
-    if (-not $root) { throw '%LOCALAPPDATA% is not set' }
-    $dir = Join-Path ([IO.Path]::GetTempPath()) ("goose-desktop-{0}" -f [Guid]::NewGuid().ToString('N'))
-    $staging = "$root.lan-ipxe-new"
-    $previous = "$root.lan-ipxe-old"
-    New-Item -ItemType Directory -Path $dir | Out-Null
-    try {
-        $archive = Join-Path $dir $Release.Name
-        Invoke-WebRequest -Uri $Release.Url -OutFile $archive -UseBasicParsing
-        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-        if ($actual -ne $Release.Sha256) {
-            throw "Goose Desktop archive checksum mismatch: expected $($Release.Sha256), got $actual"
+# Removes every leftover Get-GooseLeftover reports. A running Goose Desktop
+# keeps its tree; that is reported and the next run removes it.
+function Invoke-GoosePurge {
+    $removed = @()
+    $failed = @()
+    foreach ($path in Get-GooseLeftover) {
+        try {
+            Remove-Item -LiteralPath $path -Recurse -Force
+            $removed += $path
         }
-        $extract = Join-Path $dir 'extract'
-        Expand-Archive -LiteralPath $archive -DestinationPath $extract
-        $appDirectory = Find-GooseDesktopAppDirectory -Path $extract
-        foreach ($path in @($staging, $previous)) {
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+        catch {
+            Write-Warning "goose: could not remove $path (close Goose and re-run): $($_.Exception.Message)"
+            $failed += "remove $path"
         }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $root) | Out-Null
-        Copy-Item -LiteralPath $appDirectory -Destination $staging -Recurse
-        Set-Content -LiteralPath (Join-Path $staging $GooseDesktopMarkerName) -Value @(
-            'managed-by=lan-ipxe/setup-win11-workstation.ps1'
-            "version=$($Release.Version)"
-            "source-url=$($Release.Url)"
-            "sha256=$($Release.Sha256)"
-        )
-        Switch-StagedTree -Root $root -Staging $staging -Label 'Goose Desktop' -CloseHint 'Goose'
     }
-    finally {
-        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    Install-StartMenuShortcut -Name 'Goose' -Target (Join-Path $root 'Goose.exe')
-}
-
-# Returns 'current', 'installed', 'updated', 'skipped' or 'failed'.
-function Invoke-GooseDesktopStep {
-    param([switch]$NoUpgrade)
-    if ($GooseDesktopArchitectures -notcontains (Get-NativeProcessorArchitecture)) {
-        Write-Note "Goose Desktop: skipped (upstream publishes no $(Get-NativeProcessorArchitecture) Windows build)"
-        return 'skipped'
-    }
-    try {
-        $gooseRoot = Get-GooseDesktopRoot
-        if ($gooseRoot) { Restore-InterruptedTreeSwap -Root $gooseRoot -Label 'Goose Desktop' }
-        $existing = Get-GooseDesktopInstall
-        if ($existing -and $NoUpgrade) {
-            Write-Note "Goose Desktop $($existing.Version): present (-NoUpgrade)"
-            return 'current'
-        }
-        $release = Get-GooseDesktopRelease
-        if ($existing -and $existing.Version -eq $release.Version -and $existing.Sha256 -eq $release.Sha256) {
-            Write-Note "Goose Desktop $($existing.Version): current"
-            return 'current'
-        }
-        Write-Note "Goose Desktop: installing verified release $($release.Version) ($($release.Name))"
-        Install-GooseDesktop -Release $release
-        if ($existing) { return 'updated' }
-        return 'installed'
-    }
-    catch {
-        Write-Warning "Goose Desktop: $($_.Exception.Message)"
-        return 'failed'
-    }
+    foreach ($item in $removed) { Write-Note "goose: removed $item" }
+    if (-not $removed.Count -and -not $failed.Count) { Write-Note 'goose: not installed' }
+    return [pscustomobject]@{ Removed = @($removed); Failed = @($failed) }
 }
 
 #--- Ventoy (verified GitHub release zip) -----------------------------------
@@ -3726,9 +3612,8 @@ if ($DryRun) {
         $suffix = if ($details.Count) { " ($($details -join '; '))" } else { '' }
         Write-Note "    $($tool.Name): $($tool.Installer) -> %$($tool.Root)%\$($tool.RelativePath)$suffix"
     }
-    Write-Note "Goose Desktop ($($GooseDesktopArchitectures -join '/') only; skipped elsewhere): latest stable $GooseRepo release $GooseDesktopAsset,"
-    Write-Note '    SHA-256 checked against the GitHub asset digest, unpacked to %LOCALAPPDATA%\Programs\Goose + Start menu shortcut;'
-    Write-Note '    replaced when a newer release exists; skipped when present and -NoUpgrade'
+    Write-Note "goose (retired) removed if present: %USERPROFILE%\$GooseCliRelativePath, %LOCALAPPDATA%\$GooseDesktopRelativePath"
+    Write-Note "    and the Start menu shortcut $GooseShortcutName; its settings stay"
     Write-Note "Rust: rustup stable default (when none set) + $($RustComponents -join ', ')"
     Write-Note "GooGet: $GooGetReleaseRepo $GooGetReleaseTag release zip for this architecture (SHA-256 pinned;"
     Write-Note '    replaced when the pinned release changes; skipped when present and -NoUpgrade)'
@@ -3819,12 +3704,8 @@ if ($Check) {
             Write-State $false $tool.WingetId 'replaced by the native install; removed on apply'
         }
     }
-    if ($GooseDesktopArchitectures -contains (Get-NativeProcessorArchitecture)) {
-        $gooseDesktop = Get-GooseDesktopInstall
-        Write-State ($null -ne $gooseDesktop) 'Goose Desktop' $(if ($gooseDesktop) { "$($gooseDesktop.Version) (newer releases checked on apply)" } else { 'not installed' })
-    }
-    else {
-        Write-Note "NOTE    Goose Desktop: not available for $(Get-NativeProcessorArchitecture)"
+    foreach ($leftover in Get-GooseLeftover) {
+        Write-State $false "goose: $leftover" 'goose is retired; removed on apply'
     }
     foreach ($leftover in Get-OpenCodeNativeLeftover) {
         Write-State $false "OpenCode: $leftover" 'native install; removed on apply'
@@ -4002,8 +3883,11 @@ if ($WingetStorePackages.Count) {
     }
 }
 
-Write-Step 'OpenCode native installs (replaced by Goose and Crush)'
+Write-Step 'OpenCode native installs (replaced by Crush)'
 $openCodeResult = Invoke-OpenCodeNativePurge
+
+Write-Step 'goose CLI and Goose Desktop (retired)'
+$gooseResult = Invoke-GoosePurge
 
 Write-Step 'PowerShell 7 (LTS MSI from GitHub, not the Store package)'
 $pwshResult = Invoke-PowerShellMsiSwitch -NoUpgrade:$NoUpgrade
@@ -4021,20 +3905,15 @@ $ventoyResult = Invoke-VentoyStep -NoUpgrade:$NoUpgrade
 Write-Note "Ventoy: $ventoyResult"
 
 #--- 4. Self-updating native CLIs ------------------------------------------
-Write-Step 'Claude Code, Codex CLI, Antigravity CLI and goose CLI (official native installers)'
+Write-Step 'Claude Code, Codex CLI and Antigravity CLI (official native installers)'
 $nativeResult = Invoke-NativeCliSet -InstalledIds $installedIds -NoUpgrade:$NoUpgrade
 
-#--- 5. Goose Desktop (verified release zip) --------------------------------
-Write-Step 'Goose Desktop (verified GitHub release)'
-$gooseDesktopResult = Invoke-GooseDesktopStep -NoUpgrade:$NoUpgrade
-Write-Note "Goose Desktop: $gooseDesktopResult"
-
-#--- 6. Rust toolchain (rustup only) ----------------------------------------
+#--- 5. Rust toolchain (rustup only) ----------------------------------------
 Write-Step 'Rust (rustup stable + components)'
 $rustResult = Initialize-RustupToolchain -NoUpgrade:$NoUpgrade
 Write-Note "rustup: $rustResult"
 
-#--- 7. GooGet (built from google/googet head) ------------------------------
+#--- 6. GooGet (built from google/googet head) ------------------------------
 Write-Step 'GooGet (built from source) and the game-packages repo'
 $googetResult = Invoke-GooGetStep -NoUpgrade:$NoUpgrade
 Write-Note "GooGet: $googetResult"
@@ -4042,7 +3921,7 @@ Write-Note "GooGet: $googetResult"
 Write-Step "game-packages GooGet packages ($($GooGetPackages.Count) entries)"
 $gooResult = Invoke-GooGetPackageSet -Packages $GooGetPackages -NoUpgrade:$NoUpgrade
 
-#--- 8. Desktop Games folder (full profile) ---------------------------------
+#--- 7. Desktop Games folder (full profile) ---------------------------------
 $desktopGamesResult = if ($WorkstationProfile -eq 'full') { Invoke-DesktopGamesStep } else { $null }
 
 #--- Summary ----------------------------------------------------------------
@@ -4065,4 +3944,4 @@ Write-Note "game-packages: $($gooResult.Installed.Count) installed now, $($gooRe
 if ($gooResult.Deferred.Count) { Write-Note "deferred (install once enthoo answers): $($gooResult.Deferred -join ', ')" }
 if ($gooResult.Failed.Count) { Write-Note "failed: $($gooResult.Failed -join ', ')" }
 if ($desktopGamesResult) { Write-DesktopGamesSummary -Result $desktopGamesResult }
-if (($desktopGamesResult -and $desktopGamesResult.Failed.Count) -or $wingetResult.Failed.Count -or $openCodeResult.Failed.Count -or $nativeResult.Failed.Count -or $rustResult -eq 'failed' -or @($releaseAppResults.Values) -contains 'failed' -or $ventoyResult -eq 'failed' -or $gooseDesktopResult -eq 'failed' -or $pwshResult -eq 'failed' -or $googetResult -eq 'failed' -or $gooResult.Failed.Count) { exit 1 }
+if (($desktopGamesResult -and $desktopGamesResult.Failed.Count) -or $wingetResult.Failed.Count -or $openCodeResult.Failed.Count -or $gooseResult.Failed.Count -or $nativeResult.Failed.Count -or $rustResult -eq 'failed' -or @($releaseAppResults.Values) -contains 'failed' -or $ventoyResult -eq 'failed' -or $pwshResult -eq 'failed' -or $googetResult -eq 'failed' -or $gooResult.Failed.Count) { exit 1 }

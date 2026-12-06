@@ -29,13 +29,10 @@ import zipfile
 
 PAYLOAD = Path(__file__).resolve().parent
 # Official vendor installers: (URL, shell, directory the installed command
-# resolves into when that installer owns it, Homebrew formula it supersedes).
+# resolves into when that installer owns it).
 NATIVE_CLIS = {
-    'codex': ('https://chatgpt.com/codex/install.sh', '/bin/sh', '.codex/packages/standalone/releases', None),
-    'claude': ('https://claude.ai/install.sh', '/bin/bash', '.local/share/claude/versions', None),
-    # goose's installer replaces ~/.local/bin/goose itself; `goose update` uses the same channel.
-    'goose': ('https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh', '/bin/bash', '.local/bin',
-              'block-goose-cli'),
+    'codex': ('https://chatgpt.com/codex/install.sh', '/bin/sh', '.codex/packages/standalone/releases'),
+    'claude': ('https://claude.ai/install.sh', '/bin/bash', '.local/share/claude/versions'),
 }
 
 
@@ -924,11 +921,10 @@ class Workstation:
             self.emit('CHANGED', app['name'], 'engine archive; original game assets omitted')
 
     def native_cli(self, name):
-        url, shell, releases, legacy = NATIVE_CLIS[name]
+        url, shell, releases = NATIVE_CLIS[name]
         path = self.home / '.local/bin' / name
-        superseded = legacy is not None and self.formula_installed(legacy)
         existing = path if path.exists() else None
-        if not existing and not superseded:
+        if not existing:
             for folder in (self.prefix / 'bin', Path('/usr/local/bin')):
                 if (folder / name).exists():
                     existing = folder / name; break
@@ -940,9 +936,6 @@ class Workstation:
             self.emit('CURRENT', name, 'other installer owner retained')
         else:
             self.native_install(name, url, shell, path)
-        if superseded:
-            # Setup never removes packages; ~/.local/bin already shadows this copy.
-            raise Deferred(f'Superseded Homebrew copy remains; run: brew uninstall --formula {legacy}')
 
     def native_install(self, name, url, shell, path):
         with tempfile.TemporaryDirectory(prefix='macos-cli-') as temporary:
@@ -953,10 +946,7 @@ class Workstation:
             if name == 'codex':
                 env.update(CODEX_INSTALL_DIR=str(self.home / '.local/bin'), CODEX_NON_INTERACTIVE='true',
                            CODEX_INSTALLER_USE_RELEASES_OPENAI_COM='true')
-            if name == 'goose':
-                # ~/.local/bin is already on PATH above, so the installer leaves shell startup files alone.
-                env.update(GOOSE_BIN_DIR=str(self.home / '.local/bin'), CONFIGURE='false')
-            # goose downloads and unpacks its archive in the working directory.
+            # An installer that downloads into the working directory keeps it temporary.
             self.command([shell, installer], mutate=True, capture=False, env=env, cwd=temporary)
         if not path.exists() or not os.access(path, os.X_OK):
             raise RuntimeError(name + ' native installation did not produce a command')
@@ -1134,20 +1124,40 @@ class Workstation:
                 unique.append(path.resolve())
         return unique
 
+    def retired_packages(self, cask, formula):
+        """The Homebrew packages of a retired tool that are installed, as (kind, name)."""
+        return [(kind, name) for kind, name, present in (
+                    ('cask', cask, (self.prefix / 'Caskroom' / cask / '.metadata').is_dir()),
+                    ('formula', formula, self.formula_installed(formula))) if present]
+
+    def retired_apps(self, bundle, bundle_id):
+        """Copies of a retired app installed outside Homebrew, by bundle ID."""
+        return [path for path in (self.applications / bundle, self.home / 'Applications' / bundle)
+                if read_plist(path / 'Contents/Info.plist').get('CFBundleIdentifier', '').lower() == bundle_id]
+
+    def remove_retired(self, packages, apps, label, reason):
+        for kind, name in packages:
+            self.command([self.brew, 'uninstall', '--' + kind, name], mutate=True, capture=False)
+            if self.formula_installed(name) if kind == 'formula' else (self.prefix / 'Caskroom' / name / '.metadata').is_dir():
+                raise RuntimeError('Homebrew ' + kind + ' ' + name + ' is still installed')
+            self.emit('CHANGED', kind + ' ' + name, reason)
+        for path in apps:
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                raise RuntimeError('Could not remove ' + str(path) + ': ' + str(exc)) from exc
+            self.emit('CHANGED', label + ' app ' + str(path), reason)
+
     def retire_opencode(self):
-        # OpenCode is replaced by Goose and Crush, and every install of it is
-        # purged: the cask, the formula, the DMG-installed app, the official
+        # OpenCode is replaced by Crush, and every install of it is purged:
+        # the cask, the formula, the DMG-installed app, the official
         # installer's ~/.opencode/bin with the PATH lines it appended to shell
         # startup files, and a ~/.local/bin link into it. OpenCode's config,
         # data and state (~/.config, ~/.local/share, ~/.local/state) stay.
-        reason = 'retired; replaced by Goose and Crush'
-        cask = (self.prefix / 'Caskroom/opencode-desktop/.metadata').is_dir()
-        packages = [(kind, name) for kind, name, present in (('cask', 'opencode-desktop', cask),
-                                                              ('formula', 'opencode', self.formula_installed('opencode')))
-                    if present]
-        apps = [] if cask else [path for path in (self.applications / 'OpenCode.app', self.home / 'Applications/OpenCode.app')
-                                if read_plist(path / 'Contents/Info.plist').get('CFBundleIdentifier', '').lower()
-                                == 'ai.opencode.desktop']
+        reason = 'retired; replaced by Crush'
+        packages = self.retired_packages('opencode-desktop', 'opencode')
+        # The cask's uninstall removes its own app.
+        apps = [] if ('cask', 'opencode-desktop') in packages else self.retired_apps('OpenCode.app', 'ai.opencode.desktop')
         native = self.home / '.opencode/bin'
         public = self.home / '.local/bin/opencode'
         # Any link into ~/.opencode counts, dangling or not.
@@ -1165,17 +1175,7 @@ class Workstation:
             for path, _ in rc_files:
                 self.emit('DRIFT', 'OpenCode PATH entry in ' + str(path), reason)
             return
-        for kind, name in packages:
-            self.command([self.brew, 'uninstall', '--' + kind, name], mutate=True, capture=False)
-            if self.formula_installed(name) if kind == 'formula' else (self.prefix / 'Caskroom' / name / '.metadata').is_dir():
-                raise RuntimeError('Homebrew ' + kind + ' ' + name + ' is still installed')
-            self.emit('CHANGED', kind + ' ' + name, reason)
-        for path in apps:
-            try:
-                shutil.rmtree(path)
-            except OSError as exc:
-                raise RuntimeError('Could not remove ' + str(path) + ': ' + str(exc)) from exc
-            self.emit('CHANGED', 'OpenCode app ' + str(path), reason)
+        self.remove_retired(packages, apps, 'OpenCode', reason)
         removed_cli = linked or native.exists() or native.is_symlink()
         if linked:
             public.unlink()
@@ -1193,6 +1193,30 @@ class Workstation:
             # Written in place, so the file keeps its mode, owner and any link to it.
             path.write_text(stripped)
             self.emit('CHANGED', 'OpenCode PATH entry in ' + str(path), reason)
+
+    def retire_goose(self):
+        # goose is retired: the block-goose cask (or a Goose.app installed
+        # another way), a block-goose-cli formula and the CLI goose's official
+        # installer put in ~/.local/bin are removed. goose's config and data
+        # (~/.config/goose, ~/.local/share/goose) stay.
+        reason = 'retired'
+        packages = self.retired_packages('block-goose', 'block-goose-cli')
+        apps = [] if ('cask', 'block-goose') in packages else self.retired_apps('Goose.app', 'com.electron.goose')
+        cli = self.home / '.local/bin/goose'
+        has_cli = cli.exists() or cli.is_symlink()
+        if self.preview:
+            for kind, name in packages:
+                self.emit('DRIFT', kind + ' ' + name, reason)
+            for path in apps:
+                self.emit('DRIFT', 'Goose app ' + str(path), reason)
+            if has_cli:
+                self.emit('DRIFT', 'goose CLI ' + str(cli), reason)
+            return
+        self.remove_retired(packages, apps, 'Goose', reason)
+        if has_cli:
+            cli.unlink()
+            self.receipts.get('clis', {}).pop('goose', None)
+            self.emit('CHANGED', 'goose CLI ' + str(cli), reason)
 
     def brew_cleanup(self):
         # Install-time cleanup is disabled for quiet, predictable package steps;
@@ -1655,6 +1679,7 @@ class Workstation:
         for app in self.selected_apps():
             self.attempt(app['name'], self.application, app)
         self.attempt('OpenCode retirement', self.retire_opencode)
+        self.attempt('goose retirement', self.retire_goose)
         self.brew_cleanup()
         for name in NATIVE_CLIS:
             self.attempt(name, self.native_cli, name)

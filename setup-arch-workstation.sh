@@ -72,13 +72,12 @@
 #   7. installs the self-updating native AI tools: the Antigravity 2.0+
 #      AppImage (user-owned under /opt/Antigravity so it can update itself,
 #      run through FUSE 2) and its CLI from checksummed vendor manifests, plus
-#      Claude Code, Codex CLI and the goose CLI from their official native
-#      installers under ~/.local. Reruns keep a copy that updated itself rather
-#      than downgrade it, and the AUR/pacman antigravity, antigravity-cli,
-#      claude-code and openai-codex packages they replace are removed. goose
-#      Desktop is upstream's Flatpak bundle, verified against the release
-#      digest. OpenCode (CLI and desktop) is purged before the package steps;
-#      Crush comes from Charm's crush-bin AUR package (step 12)
+#      Claude Code and Codex CLI from their official native installers under
+#      ~/.local. Reruns keep a copy that updated itself rather than downgrade
+#      it, and the AUR/pacman antigravity, antigravity-cli, claude-code and
+#      openai-codex packages they replace are removed. OpenCode (CLI and
+#      desktop) and goose (CLI and Desktop) are purged before the package
+#      steps; Crush comes from Charm's crush-bin AUR package (step 12)
 #   8. ClamAV: freshclam daemon + one-time DB bootstrap, clamav-daemon (socket
 #      path /run/clamav/clamd.ctl), notify-only on-access scanning of the
 #      invoking user's ~/Downloads, and a mount-table watcher that
@@ -175,20 +174,14 @@ CODEX_INSTALLER_URL=https://chatgpt.com/codex/install.sh
 CLAUDE_INSTALLER_URL=https://claude.ai/install.sh
 # Packages the native installs replace; none of them can update in place.
 RETIRED_AI_PKGS=(antigravity antigravity-cli claude-code openai-codex)
-# OpenCode (CLI and desktop) is retired in favor of goose and Crush.
+# OpenCode (CLI and desktop) is retired in favor of Crush.
 OPENCODE_PKGS=(opencode opencode-bin opencode-desktop opencode-desktop-bin)
 # Replaced by Dash to Dock and Freon (+ System Monitor).
 RETIRED_GNOME_EXTENSION_PKGS=(gnome-shell-extension-dash-to-panel gnome-shell-extension-vitals)
 RETIRED_GNOME_EXTENSION_UUIDS=dash-to-panel@jderose9.github.com,Vitals@CoreCoding.com
-GOOSE_CLI_INSTALLER_URL=https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh
-# Upstream publishes no Arch package; its Flatpak bundle is the distro-neutral
-# desktop build, checked against the digest GitHub publishes for the asset.
-GOOSE_RELEASE_API=https://api.github.com/repos/aaif-goose/goose/releases/latest
-GOOSE_DESKTOP_ASSET=io.github.block.Goose_stable_x86_64.flatpak
+# goose (CLI and Desktop) is retired: what earlier runs installed is removed.
+# Its config and sessions under ~/.config/goose and ~/.local/share/goose stay.
 GOOSE_DESKTOP_FLATPAK=io.github.block.Goose
-GOOSE_DESKTOP_VERSION=
-GOOSE_DESKTOP_URL=
-GOOSE_DESKTOP_SHA256=
 GOOSE_DESKTOP_MARKER=${XDG_STATE_HOME:-${HOME}/.local/state}/lan-ipxe/goose-desktop.release
 # Switchworks (coding-agent control plane) is not in the AUR; its GitHub
 # releases ship an Arch package, verified against the release's SHA-256.
@@ -2008,7 +2001,7 @@ remove_native_opencode() {
   fi
 }
 
-# OpenCode is retired in favor of goose and Crush: remove the official/AUR
+# OpenCode is retired in favor of Crush: remove the official/AUR
 # CLI and desktop packages and every native install (see
 # remove_native_opencode). OpenCode's own config and session data are left in
 # place. The optional home is a test seam.
@@ -2031,10 +2024,49 @@ purge_opencode_arch() {
   remove_native_opencode "${home}"
   installed+=("${NATIVE_OPENCODE_REMOVED[@]}")
   if (( ${#installed[@]} )); then
-    note "OpenCode: removed ${installed[*]} (replaced by goose and Crush)"
+    note "OpenCode: removed ${installed[*]} (replaced by Crush)"
   else
     note "OpenCode: absent"
   fi
+}
+
+# goose is retired: removes the CLI its official installer put in
+# ~/.local/bin, the Desktop Flatpak bundle and the bundle's release marker. Its
+# config and sessions stay. The optional home is a test seam.
+# shellcheck disable=SC2120
+remove_goose_arch() {
+  local home=${1:-${HOME}} path removed=()
+  for path in "${home}/.local/bin/goose" "${home}/.local/bin/goose.old"; do
+    if [[ -e ${path} || -L ${path} ]]; then
+      rm -f -- "${path}" || die "could not remove ${path}"
+      removed+=("${path}")
+    fi
+  done
+  if flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1; then
+    sudo flatpak uninstall -y --system --noninteractive "${GOOSE_DESKTOP_FLATPAK}" \
+      || die "could not remove the goose Desktop Flatpak"
+    removed+=("${GOOSE_DESKTOP_FLATPAK} Flatpak")
+  fi
+  if [[ -e ${GOOSE_DESKTOP_MARKER} ]]; then
+    rm -f -- "${GOOSE_DESKTOP_MARKER}" || die "could not remove ${GOOSE_DESKTOP_MARKER}"
+    removed+=("${GOOSE_DESKTOP_MARKER}")
+  fi
+  if (( ${#removed[@]} )); then
+    note "goose: removed ${removed[*]}"
+  else
+    note "goose: absent"
+  fi
+}
+
+# goose_leftovers [home]: what remove_goose_arch would remove, one per line.
+goose_leftovers() {
+  local home=${1:-${HOME}} path
+  for path in "${home}/.local/bin/goose" "${home}/.local/bin/goose.old"; do
+    [[ ! -e ${path} && ! -L ${path} ]] || printf '%s\n' "${path}"
+  done
+  ! flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
+    || printf '%s Flatpak\n' "${GOOSE_DESKTOP_FLATPAK}"
+  [[ ! -e ${GOOSE_DESKTOP_MARKER} ]] || printf '%s\n' "${GOOSE_DESKTOP_MARKER}"
 }
 
 purge_replaced_editor_arch() {
@@ -2482,64 +2514,6 @@ install_claude_cli() {
   note "Claude Code: current official native release installed (self-updating)"
 }
 
-# goose's official installer fetches the current stable CLI into ~/.local/bin.
-# It downloads into the working directory, so it runs from WORK_DIR; with
-# ~/.local/bin on PATH it leaves shell startup files alone, and CONFIGURE=false
-# skips the interactive provider setup. `goose update` refreshes it later.
-install_goose_cli() {
-  local installer=${WORK_DIR}/goose-install.sh
-  curl --proto '=https' --tlsv1.2 -fsSL "${GOOSE_CLI_INSTALLER_URL}" -o "${installer}" \
-    || die "could not download the official goose CLI installer"
-  bash -n "${installer}" || die "the downloaded goose CLI installer is not valid Bash"
-  ( cd "${WORK_DIR}" \
-      && PATH="${HOME}/.local/bin:${PATH}" \
-         GOOSE_BIN_DIR="${HOME}/.local/bin" \
-         CONFIGURE=false \
-         bash "${installer}" ) </dev/null \
-    || die "the official goose CLI installer failed"
-  [[ -x ${HOME}/.local/bin/goose ]] \
-    || die "the goose CLI installer did not create ~/.local/bin/goose"
-  "${HOME}/.local/bin/goose" --version >/dev/null \
-    || die "the installed goose CLI is not runnable"
-  note "goose CLI: current official stable release installed"
-}
-
-# goose Desktop's Flatpak bundle from the latest stable release, checked
-# against the digest GitHub publishes for the asset. The bundle pulls its
-# Electron/Freedesktop runtimes from flathub; a marker records the installed
-# release because bundle installs carry no update source of their own.
-install_goose_desktop() {
-  local package=${WORK_DIR}/${GOOSE_DESKTOP_ASSET}
-  local marker_source=${WORK_DIR}/goose-desktop-release-marker
-  if flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
-     && [[ -f ${GOOSE_DESKTOP_MARKER} ]] \
-     && grep -Fxq "version=${GOOSE_DESKTOP_VERSION}" "${GOOSE_DESKTOP_MARKER}" \
-     && grep -Fxq "sha256=${GOOSE_DESKTOP_SHA256}" "${GOOSE_DESKTOP_MARKER}"; then
-    note "goose Desktop ${GOOSE_DESKTOP_VERSION}: installed (Flatpak bundle)"
-    return 0
-  fi
-  curl --proto '=https' --tlsv1.2 -fL --retry 3 \
-    -o "${package}" "${GOOSE_DESKTOP_URL}" \
-    || die "could not download goose Desktop ${GOOSE_DESKTOP_VERSION}"
-  printf '%s  %s\n' "${GOOSE_DESKTOP_SHA256}" "${package}" | sha256sum -c - >/dev/null \
-    || die "goose Desktop checksum mismatch for ${GOOSE_DESKTOP_ASSET}"
-  sudo flatpak remote-add --if-not-exists --system flathub \
-    https://flathub.org/repo/flathub.flatpakrepo \
-    || die "could not add the flathub remote for the goose Desktop runtimes"
-  sudo flatpak install -y --system --noninteractive --bundle "${package}" \
-    || die "could not install the goose Desktop Flatpak bundle"
-  flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
-    || die "goose Desktop is not installed after the Flatpak bundle install"
-  printf '%s\n' \
-    'managed-by=lan-ipxe/setup-arch-workstation.sh' \
-    "version=${GOOSE_DESKTOP_VERSION}" \
-    "source-url=${GOOSE_DESKTOP_URL}" \
-    "sha256=${GOOSE_DESKTOP_SHA256}" \
-    >"${marker_source}"
-  put_file "${marker_source}" "${GOOSE_DESKTOP_MARKER}" 0644
-  note "goose Desktop ${GOOSE_DESKTOP_VERSION}: installed from verified official release"
-}
-
 # install_switchworks_arch: the latest Switchworks release package, verified
 # against the SHA-256 GitHub publishes for that exact asset and installed with
 # pacman -U (so pacman owns its files, units and sysusers). An installed
@@ -2597,15 +2571,13 @@ verify_native_ai_tools_arch() {
     || die "the Antigravity AppImage is not installed"
   command -v antigravity >/dev/null \
     || die "the antigravity command is unavailable"
-  for package in agy claude codex goose; do
+  for package in agy claude codex; do
     [[ -x ${HOME}/.local/bin/${package} ]] \
       || die "the native ${package} command is missing from ~/.local/bin"
   done
   "${HOME}/.local/bin/agy" --version >/dev/null 2>&1 \
     || die "the installed Antigravity CLI is not runnable"
-  flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1 \
-    || die "goose Desktop is not installed"
-  note "Antigravity AppImage, agy, claude, codex, goose: native; goose Desktop: Flatpak bundle"
+  note "Antigravity AppImage, agy, claude, codex: native"
 }
 
 # Rust comes only from rustup. rustup conflicts with Arch's rust package, so
@@ -3306,22 +3278,20 @@ run_check() {
   fi
   for package in "${OPENCODE_PKGS[@]}"; do
     pkg_installed "${package}" \
-      && report DRIFT "${package}: installed (OpenCode is replaced by goose and Crush)"
+      && report DRIFT "${package}: installed (OpenCode is replaced by Crush)"
   done
   while read -r _ entry; do
-    report DRIFT "${entry}: native OpenCode install (replaced by goose and Crush)"
+    report DRIFT "${entry}: native OpenCode install (replaced by Crush)"
   done < <(native_opencode_leftovers "${HOME}")
-  if flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1; then
-    report CURRENT "goose Desktop: Flatpak ${GOOSE_DESKTOP_FLATPAK}"
-  else
-    report DRIFT "goose Desktop: Flatpak ${GOOSE_DESKTOP_FLATPAK} not installed"
-  fi
+  while read -r entry; do
+    report DRIFT "goose: ${entry} installed (goose is retired)"
+  done < <(goose_leftovers "${HOME}")
   if pacman -Q switchworks &>/dev/null; then
     report CURRENT "switchworks: $(pacman -Q switchworks)"
   else
     report DRIFT "switchworks: not installed (GitHub release package)"
   fi
-  for package in agy claude codex goose; do
+  for package in agy claude codex; do
     if [[ -x ${HOME}/.local/bin/${package} ]]; then
       report CURRENT "native ${package}: ~/.local/bin/${package}"
     else
@@ -3429,8 +3399,8 @@ print_plan() {
   else
     printf 'PLAN: game-packages repository not used by core; left as configured\n'
   fi
-  printf 'PLAN: remove legacy antigravity-ide / Antigravity < 2.0, vscodium-bin and OpenCode (%s; native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) if installed\n' \
-    "${OPENCODE_PKGS[*]}"
+  printf 'PLAN: remove legacy antigravity-ide / Antigravity < 2.0, vscodium-bin, OpenCode (%s; native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, Flatpak %s; its config stays) if installed\n' \
+    "${OPENCODE_PKGS[*]}" "${GOOSE_DESKTOP_FLATPAK}"
   if (( NO_UPGRADE )); then
     printf 'PLAN: --no-upgrade: skip pacman -Syu; refuse unless every repository sync DB exists\n'
   else
@@ -3492,9 +3462,7 @@ print_plan() {
     "$( (( NO_UPGRADE )) && echo 'missing only' || echo 'latest verified release')"
   printf '  %s\n' 'Antigravity AppImage -> /opt/Antigravity (user-owned)' \
     'agy -> ~/.local/bin' 'claude -> ~/.local/bin (official installer)' \
-    'codex -> ~/.local/bin (official installer)' \
-    'goose -> ~/.local/bin (official installer)' \
-    "goose Desktop -> system Flatpak ${GOOSE_DESKTOP_FLATPAK} (verified release bundle)"
+    'codex -> ~/.local/bin (official installer)'
   printf 'PLAN: remove pacman/AUR builds replaced by the native installs: %s\n' \
     "${RETIRED_AI_PKGS[*]}"
   printf 'PLAN: bootstrap yay-bin from the AUR if needed (interactive PKGBUILD review)\n'
@@ -3512,7 +3480,7 @@ print_plan() {
     printf '  %s\n' "${package}"
   done
   printf 'PLAN: Switchworks: latest jm2/switchworks release package (%s, SHA-256 verified, pacman -U)\n' "${SWITCHWORKS_ASSET}"
-  printf 'PLAN: verify native Antigravity + CLI/Claude/Codex/goose and the claude code codex crush goose zed cargo rustc commands\n'
+  printf 'PLAN: verify native Antigravity + CLI/Claude/Codex and the claude code codex crush zed cargo rustc commands\n'
 }
 
 #--- Preflight --------------------------------------------------------------
@@ -3597,6 +3565,7 @@ log "Retired workstation packages"
 purge_legacy_antigravity_arch
 purge_replaced_editor_arch
 purge_opencode_arch
+remove_goose_arch
 
 #--- 1. [multilib] ----------------------------------------------------------
 # Only the full profile needs it; core leaves an already-enabled repository
@@ -3868,25 +3837,6 @@ else
 fi
 remove_retired_ai_pkgs_arch antigravity-cli claude-code openai-codex
 
-# goose's installer tracks upstream's stable channel (`goose update` also
-# refreshes it); the desktop app is the Flatpak bundle from the latest release.
-log "goose CLI (official installer) + goose Desktop (verified Flatpak bundle)"
-if (( NO_UPGRADE )) && [[ -x ${HOME}/.local/bin/goose ]]; then
-  note "goose: installed; kept at its current version (--no-upgrade)"
-else
-  install_goose_cli
-fi
-if (( NO_UPGRADE )) && flatpak info --system "${GOOSE_DESKTOP_FLATPAK}" >/dev/null 2>&1; then
-  note "goose Desktop: installed; kept at its current version (--no-upgrade)"
-else
-  resolve_github_release_asset aaif-goose/goose "${GOOSE_RELEASE_API}" \
-    "${GOOSE_DESKTOP_ASSET}"
-  GOOSE_DESKTOP_VERSION=${RESOLVED_VERSION}
-  GOOSE_DESKTOP_URL=${RESOLVED_URL}
-  GOOSE_DESKTOP_SHA256=${RESOLVED_SHA256}
-  install_goose_desktop
-fi
-
 log "Switchworks (verified GitHub release package)"
 if (( NO_UPGRADE )) && pacman -Q switchworks &>/dev/null; then
   note "switchworks: installed; kept at its current version (--no-upgrade)"
@@ -4141,7 +4091,7 @@ else
 fi
 
 verify_native_ai_tools_arch
-for command_name in carryout claude code codex crossdock crush goose zed; do
+for command_name in carryout claude code codex crossdock crush zed; do
   PATH="${HOME}/.local/bin:${PATH}" command -v "${command_name}" >/dev/null \
     || die "expected workstation command is unavailable: ${command_name}"
 done

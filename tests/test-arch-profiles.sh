@@ -79,8 +79,6 @@ test_profile_selection() (
   for package in "${games_repo[@]}"; do
     ! array_contains "${package}" "${repo_names[@]}" || fail "core installs game ${package}"
   done
-  array_contains flatpak "${PKGS_OFFICIAL[@]}" \
-    || fail 'core official set omits flatpak (goose Desktop bundle)'
   # rasdaemon is AUR-only on Arch: installed in the AUR phase and enabled
   # after it, never with the official set or the pre-AUR services.
   array_contains rasdaemon "${PKGS_AUR[@]}" && ! array_contains rasdaemon "${PKGS_OFFICIAL[@]}" \
@@ -203,12 +201,13 @@ test_check_exit_codes() (
   mkdir -p "${HOME}/.local/bin" "${ANTIGRAVITY_INSTALL_DIR}"
   local tool
   for tool in "${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage" \
-      "${HOME}/.local/bin/agy" "${HOME}/.local/bin/claude" "${HOME}/.local/bin/codex" \
-      "${HOME}/.local/bin/goose"; do
+      "${HOME}/.local/bin/agy" "${HOME}/.local/bin/claude" "${HOME}/.local/bin/codex"; do
     printf '#!/bin/sh\n' >"${tool}"
     chmod 0755 "${tool}"
   done
-  goose_desktop=1
+  goose_desktop=0
+  # shellcheck disable=SC2034 # read by goose_leftovers
+  GOOSE_DESKTOP_MARKER=${TEST_ROOT}/check-state/goose-desktop.release
   flatpak() {
     [[ $1 == info && $2 == --system && $3 == "${GOOSE_DESKTOP_FLATPAK}" ]] \
       || fail "unexpected flatpak query: $*"
@@ -266,27 +265,28 @@ test_check_exit_codes() (
     || fail 'check did not flag a missing native claude'
   printf '#!/bin/sh\n' >"${HOME}/.local/bin/claude"
   chmod 0755 "${HOME}/.local/bin/claude"
-  # OpenCode (package or upstream-installer copy) is drift; so is a missing
-  # goose CLI or desktop app.
+  # OpenCode (package or upstream-installer copy) is drift, and so is anything
+  # left of the retired goose CLI or desktop app.
   installed=' opencode '
   mkdir -p "${HOME}/.opencode/bin"
   rc=0; output=$(run_check) || rc=$?
-  [[ ${rc} == 2 && ${output} == *'opencode: installed (OpenCode is replaced by goose and Crush)'* \
+  [[ ${rc} == 2 && ${output} == *'opencode: installed (OpenCode is replaced by Crush)'* \
      && ${output} == *'.opencode/bin: native OpenCode install'* ]] \
     || fail 'check did not flag the retired OpenCode package and native copy'
   installed=' '
   rm -rf -- "${HOME}/.opencode"
-  rm -f -- "${HOME}/.local/bin/goose"
-  goose_desktop=0
-  rc=0; output=$(run_check) || rc=$?
-  [[ ${rc} == 2 && ${output} == *'native goose: missing'* \
-     && ${output} == *'goose Desktop: Flatpak io.github.block.Goose not installed'* ]] \
-    || fail 'check did not flag a missing goose CLI and desktop app'
   printf '#!/bin/sh\n' >"${HOME}/.local/bin/goose"
   chmod 0755 "${HOME}/.local/bin/goose"
   goose_desktop=1
   rc=0; output=$(run_check) || rc=$?
-  [[ ${rc} == 0 ]] || fail "restored goose check exited ${rc}: ${output}"
+  [[ ${rc} == 2 && ${output} == *"goose: ${HOME}/.local/bin/goose installed (goose is retired)"* \
+     && ${output} == *'goose: io.github.block.Goose Flatpak installed (goose is retired)'* ]] \
+    || fail "check did not flag the retired goose CLI and desktop app: ${output}"
+  [[ ${output} != *'native goose'* ]] || fail 'check still expects a native goose'
+  rm -f -- "${HOME}/.local/bin/goose"
+  goose_desktop=0
+  rc=0; output=$(run_check) || rc=$?
+  [[ ${rc} == 0 ]] || fail "check without goose exited ${rc}: ${output}"
   # A package installed from neither the repository nor the AUR is drift.
   game_installed=' balun-bin carryout-bin crossdock-bin transom-bin '
   rc=0; output=$(run_check) || rc=$?

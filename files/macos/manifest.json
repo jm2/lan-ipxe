@@ -143,13 +143,6 @@
       "cask": "claude"
     },
     {
-      "name": "Goose",
-      "app": "Goose.app",
-      "id": "com.electron.goose",
-      "profile": "core",
-      "cask": "block-goose"
-    },
-    {
       "name": "Zed",
       "app": "Zed.app",
       "id": "dev.zed.Zed",

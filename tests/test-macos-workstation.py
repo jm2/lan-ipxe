@@ -296,13 +296,10 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertRaisesRegex(w.Deferred, 'brew uninstall --cask antigravity-cli'):
             self.obj.feed_cli(cli)
 
-    def test_opencode_is_purged_for_goose_and_crush(self):
+    def test_opencode_is_purged_for_crush(self):
         manifest = json.dumps(self.obj.manifest).lower()
         self.assertNotIn('opencode', manifest)
-        goose = next(a for a in self.obj.manifest['apps'] if a['name'] == 'Goose')
-        self.assertEqual((goose['cask'], goose['id'], goose['profile']), ('block-goose', 'com.electron.goose', 'core'))
         self.assertIn('charmbracelet/tap/crush', self.obj.manifest['formulae']['core'])
-        self.assertIn('goose', w.NATIVE_CLIS)
         (self.obj.prefix / 'Caskroom/opencode-desktop/.metadata').mkdir(parents=True)
         (self.obj.prefix / 'Cellar/opencode/1.18.30').mkdir(parents=True)
         (self.obj.prefix / 'Cellar/opencode/1.18.30/INSTALL_RECEIPT.json').write_text('{}')
@@ -437,34 +434,51 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(brew.call_count, 1)
         self.assertEqual([e['item'] for e in self.obj.events], ['cask opencode-desktop'])
 
-    def test_goose_cli_uses_official_installer_and_defers_homebrew_copy(self):
-        self.obj.args = w.arguments([])
-        runs = []
-        def fetch(url, destination):
-            self.assertEqual(url, 'https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh')
-            Path(destination).write_text('#!/bin/bash\n')
-        def command(argv, **kwargs):
-            if argv[1] == '-n':
-                return subprocess.CompletedProcess(argv, 0, '', '')
-            env = kwargs['env']
-            runs.append((env['GOOSE_BIN_DIR'], env['CONFIGURE'], env['PATH'].split(':')[0], kwargs['cwd']))
-            self.assertEqual(Path(kwargs['cwd']), Path(argv[1]).parent)
-            goose = self.home / '.local/bin/goose'
-            goose.parent.mkdir(parents=True, exist_ok=True); goose.write_text('goose'); goose.chmod(0o755)
-            return subprocess.CompletedProcess(argv, 0, '', '')
-        self.obj.fetch = fetch
-        with patch.object(self.obj, 'command', side_effect=command):
-            self.obj.native_cli('goose')
-            self.obj.native_cli('goose')
-        bindir = str(self.home / '.local/bin')
-        self.assertEqual([run[:3] for run in runs], [(bindir, 'false', bindir)] * 2, 'the owned copy is refreshed by its installer')
-        self.assertFalse(Path(runs[0][3]).exists(), 'the download directory is temporary')
-        (self.obj.prefix / 'Cellar/block-goose-cli/1.0/INSTALL_RECEIPT.json').parent.mkdir(parents=True)
+    def test_goose_is_retired(self):
+        self.assertNotIn('goose', json.dumps(self.obj.manifest).lower())
+        self.assertNotIn('goose', w.NATIVE_CLIS)
+        (self.obj.prefix / 'Caskroom/block-goose/.metadata').mkdir(parents=True)
+        (self.obj.prefix / 'Cellar/block-goose-cli/1.0').mkdir(parents=True)
         (self.obj.prefix / 'Cellar/block-goose-cli/1.0/INSTALL_RECEIPT.json').write_text('{}')
-        self.obj.args = w.arguments(['--no-upgrade'])
-        with patch.object(self.obj, 'command', side_effect=AssertionError('ran')), \
-                self.assertRaisesRegex(w.Deferred, 'brew uninstall --formula block-goose-cli'):
-            self.obj.native_cli('goose')
+        cli = self.home / '.local/bin/goose'
+        cli.parent.mkdir(parents=True, exist_ok=True); cli.write_text('goose'); cli.chmod(0o755)
+        self.obj.receipts.setdefault('clis', {})['goose'] = {'path': str(cli)}
+        config = self.home / '.config/goose/config.yaml'
+        config.parent.mkdir(parents=True); config.write_text('GOOSE_PROVIDER: anthropic')
+        self.obj.preview = True
+        with patch.object(self.obj, 'command', side_effect=AssertionError('preview ran')):
+            self.obj.retire_goose()
+        self.assertEqual([(e['status'], e['item']) for e in self.obj.events],
+                         [('DRIFT', 'cask block-goose'), ('DRIFT', 'formula block-goose-cli'), ('DRIFT', 'goose CLI ' + str(cli))])
+        self.assertTrue(cli.exists())
+        self.obj.preview = False
+        self.obj.events.clear()
+        calls = []
+        def command(argv, **kwargs):
+            calls.append([str(a) for a in argv[1:]])
+            w.shutil.rmtree(self.obj.prefix / ('Caskroom/block-goose' if argv[2] == '--cask' else 'Cellar/block-goose-cli'))
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        with patch.object(self.obj, 'command', side_effect=command):
+            self.obj.retire_goose()
+            events = len(self.obj.events)
+            self.obj.retire_goose()
+        self.assertEqual(calls, [['uninstall', '--cask', 'block-goose'], ['uninstall', '--formula', 'block-goose-cli']])
+        self.assertEqual(events, 3)
+        self.assertEqual(len(self.obj.events), events, 'a second run changes nothing')
+        self.assertFalse(cli.exists())
+        self.assertNotIn('goose', self.obj.receipts.get('clis', {}))
+        self.assertTrue(config.exists(), "goose's config stays")
+
+    def test_goose_app_installed_outside_homebrew_is_removed(self):
+        system = self.obj.applications / 'Goose.app'
+        self.write_app(system, 'com.electron.goose')
+        other = self.home / 'Applications/Goose.app'
+        self.write_app(other, 'com.example.notgoose')
+        with patch.object(self.obj, 'command', side_effect=AssertionError('brew ran')):
+            self.obj.retire_goose()
+        self.assertFalse(system.exists())
+        self.assertTrue(other.exists(), 'an unrelated app with the same name stays')
+        self.assertEqual([e['item'] for e in self.obj.events], ['Goose app ' + str(system)])
 
     def test_tapped_formula_is_tapped_and_installed_without_bottle(self):
         self.obj.args = w.arguments([])
