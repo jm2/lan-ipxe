@@ -7,6 +7,7 @@ Preview reads local receipts/plists and never executes package managers or user 
 import argparse
 import contextlib
 import datetime
+import filecmp
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import plistlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -300,6 +302,48 @@ def dock_folder_tile(path):
     return {'tile-type': 'directory-tile', 'tile-data': {
         'file-data': {'_CFURLString': path.as_uri() + '/', '_CFURLStringType': 15},
         'file-label': path.name, 'file-type': 2, 'arrangement': 1, 'displayas': 1, 'showas': 2}}
+
+
+def bundle_entries(path):
+    """Every entry of an app bundle, links not followed: (relative path, kind,
+    size or link target, mode, mtime in ns), sorted."""
+    root = str(path)
+    entries = []
+    for folder, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in dirs + sorted(files):
+            full = os.path.join(folder, name)
+            info = os.lstat(full)
+            if stat.S_ISLNK(info.st_mode):
+                kind, size = 'l', os.readlink(full)
+            elif stat.S_ISDIR(info.st_mode):
+                kind, size = 'd', ''
+            else:
+                kind, size = 'f', str(info.st_size)
+            entries.append((os.path.relpath(full, root), kind, size, stat.S_IMODE(info.st_mode), info.st_mtime_ns))
+    return sorted(entries)
+
+
+def bundle_stamp(path):
+    """Cheap fingerprint of an installed bundle (names, sizes, link targets, modes
+    and modification times; nothing is read): any replacement or self-update
+    changes it."""
+    lines = ('\0'.join(map(str, entry)) for entry in bundle_entries(path))
+    return hashlib.sha256('\n'.join(lines).encode()).hexdigest()
+
+
+def same_bundle(first, second):
+    """True when two bundles hold the same entries and byte-identical files. A
+    launcher stub can be identical across releases, so the main executable
+    alone proves nothing."""
+    try:
+        a = [entry[:3] for entry in bundle_entries(first)]
+        if a != [entry[:3] for entry in bundle_entries(second)]:
+            return False
+        return all(filecmp.cmp(os.path.join(first, rel), os.path.join(second, rel), shallow=False)
+                   for rel, kind, _ in a if kind == 'f')
+    except OSError:
+        return False
 
 
 def yamagi_data_root(home, environment):
@@ -758,19 +802,28 @@ class Workstation:
                 self.emit('CURRENT' if current else 'DRIFT', app['name'],
                           'newest ' + app['repo'] + ' release checked during apply'); return
             if current and self.receipt_current(app, current, receipt, app['sha256']):
-                self.emit('CURRENT', app['name'], 'verified ' + app['repo'] + ' ' + app['tag']); return
+                self.emit('CURRENT', app['name'], 'verified ' + app['repo'] + ' ' + app['tag'] + self.installed_version(current)); return
             self.emit('DRIFT', app['name'], ('replace with ' if current else 'install ') + app['repo'] + ' ' + app['tag']); return
         tag, asset, checksum = self.release(app)
         if current and self.receipt_current(app, current, receipt, checksum):
-            self.emit('CURRENT', app['name'], 'verified ' + app['repo'] + ' ' + tag); return
+            self.emit('CURRENT', app['name'], 'verified ' + app['repo'] + ' ' + tag + self.installed_version(current)); return
         url = 'https://github.com/' + app['repo'] + '/releases/download/' + urllib.parse.quote(tag, safe='') + '/' + asset
         self.install_release(app, current, tag, checksum, url)
 
     def receipt_current(self, app, current, receipt, checksum):
+        # Receipts without a bundle stamp only matched the main executable,
+        # which a launcher stub keeps identical across releases: recheck those.
         if receipt.get('repo') != app['repo'] or receipt.get('sha256') != checksum or receipt.get('path') != str(current['path']):
             return False
-        executable = current['path'] / 'Contents/MacOS' / current['info'].get('CFBundleExecutable', '')
-        return executable.is_file() and hashlib.sha256(executable.read_bytes()).hexdigest() == receipt.get('executable_sha256')
+        try:
+            return bool(receipt.get('bundle_stamp')) and bundle_stamp(current['path']) == receipt['bundle_stamp']
+        except OSError:
+            return False
+
+    @staticmethod
+    def installed_version(current):
+        version = current.get('version') or current.get('info', {}).get('CFBundleShortVersionString')
+        return ' (bundle version ' + version + ')' if version else ''
 
     @contextlib.contextmanager
     def release_root(self, artifact, folder):
@@ -806,11 +859,9 @@ class Workstation:
                 source = candidates[0]
                 info = self.validate_app(source, app, signed=not checksum)
                 executable_digest = hashlib.sha256((source / 'Contents/MacOS' / info['CFBundleExecutable']).read_bytes()).hexdigest()
-                if current:
-                    existing = current['path'] / 'Contents/MacOS' / current['info'].get('CFBundleExecutable', '')
-                    if existing.is_file() and hashlib.sha256(existing.read_bytes()).hexdigest() == executable_digest:
-                        self.record_release(app, tag, digest, current['path'], executable_digest)
-                        self.emit('CURRENT', app['name'], 'adopted the identical ' + app.get('repo', 'vendor') + ' ' + tag); return
+                if current and same_bundle(source, current['path']):
+                    self.record_release(app, tag, digest, current['path'], executable_digest)
+                    self.emit('CURRENT', app['name'], 'adopted the identical ' + app.get('repo', 'vendor') + ' ' + tag); return
                 destination = current['path'] if current else self.applications / app['app']
                 if not current and destination.exists():
                     raise Deferred('Application destination collision: ' + str(destination))
@@ -840,7 +891,7 @@ class Workstation:
 
     def record_release(self, app, tag, digest, path, executable_digest):
         self.receipts.setdefault('apps', {})[app['id']] = {'repo': app.get('repo'), 'tag': tag, 'sha256': digest,
-            'path': str(path), 'executable_sha256': executable_digest}
+            'path': str(path), 'executable_sha256': executable_digest, 'bundle_stamp': bundle_stamp(path)}
         self.apps = self.scan_apps()
 
     def application(self, app):

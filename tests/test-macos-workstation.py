@@ -760,12 +760,14 @@ class ConfigurationTests(unittest.TestCase):
         app = dict(next(a for a in self.obj.manifest['apps'] if a['name'] == 'openETQW'))
         self.assertTrue(app['asset'].endswith('.tar.gz'))
         build = self.root / 'build'
-        def tarball(payload):
+        def tarball(payload, resources=None):
             bundle = build / 'openetqw-macos-arm64/openETQW.app'
             if build.exists():
                 w.shutil.rmtree(build)
             (bundle / 'Contents/MacOS').mkdir(parents=True)
+            (bundle / 'Contents/Resources').mkdir()
             (bundle / 'Contents/MacOS/openETQW-client_arm64').write_text(payload)
+            (bundle / 'Contents/Resources/engine').write_text(resources or payload)
             with (bundle / 'Contents/Info.plist').open('wb') as stream:
                 plistlib.dump({'CFBundleIdentifier': app['id'], 'CFBundleExecutable': 'openETQW-client_arm64'}, stream)
             archive = self.root / (payload + '.tar.gz')
@@ -792,8 +794,8 @@ class ConfigurationTests(unittest.TestCase):
         installed = self.obj.applications / 'openETQW.app'
         executable = installed / 'Contents/MacOS/openETQW-client_arm64'
         current = {'path': installed, 'info': {'CFBundleExecutable': 'openETQW-client_arm64'}}
-        def run(payload, current):
-            archive = tarball(payload)
+        def run(payload, current, resources=None):
+            archive = tarball(payload, resources)
             def download(url, checksum, target):
                 self.assertTrue(url.endswith('/jm2/openETQW/releases/download/' + app['tag'] + '/' + app['asset']), url)
                 w.shutil.copy(archive, target)
@@ -833,6 +835,24 @@ class ConfigurationTests(unittest.TestCase):
         run('v0.1.2', current)
         self.assertEqual(executable.read_text(), 'v0.1.2')
         self.assertEqual(self.obj.events[-1]['status'], 'CHANGED')
+        # A launcher stub can be identical across releases (Balun's bash
+        # launcher is): an older bundle with the same main executable is still
+        # replaced, never adopted.
+        del self.obj.receipts['apps'][app['id']]
+        engine = installed / 'Contents/Resources/engine'
+        engine.write_text('v0.0.9')
+        run('v0.1.2', current, resources='v0.1.2')
+        self.assertEqual(self.obj.events[-1]['status'], 'CHANGED')
+        self.assertEqual(engine.read_text(), 'v0.1.2')
+        # A receipt from before bundle stamps (executable only) is rechecked.
+        self.obj.receipts['apps'][app['id']].pop('bundle_stamp')
+        run('v0.1.2', current)
+        self.assertIn('adopted', self.obj.events[-1]['detail'])
+        self.assertIn('bundle_stamp', self.obj.receipts['apps'][app['id']])
+        # The stamp notices any later change to the bundle.
+        os.utime(engine, ns=(1, 1))
+        run('v0.1.2', current)
+        self.assertIn('adopted', self.obj.events[-1]['detail'])
         # --no-upgrade keeps any installed copy and never downloads.
         executable.write_text('v0.0.9')
         self.obj.args = w.arguments(['--profile', 'full', '--no-upgrade'])
