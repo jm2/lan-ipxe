@@ -281,7 +281,9 @@ macOS 26 and macOS 27. Its default **core** profile includes Linux CLI parity, *
 Python/Rust, everyday apps and the portable Bash configuration. **Full** adds
 large toolchains, Java/Maven/Gradle, stable Android SDK/build-tools/NDK, optional
 apps and games. All Store apps and supplemental game-data downloads are excluded.
-Full prints the per-engine data directories to populate manually.
+Full prints the per-engine data directories to populate manually. Games and apps from
+GitHub releases are kept at their release on every run (the reviewed pin for games, the
+newest stable release for the jm2 apps), replacing an older copy whoever installed it.
 
 Start with `./setup-macos-workstation.sh --dry-run` or `--check`; both are offline
 and read-only. Apply as the console user with no arguments for core, or
@@ -387,10 +389,11 @@ removes. Off the LAN the scripts carry on: Arch installs the AUR builds and Fedo
 Flatpaks (no fallback for the Cro-Mag Rally fork), Windows defers its GooGet packages,
 and a later run on the LAN moves each to the repository build. COPR and vendor WinGet
 packages stay where they are: game-packages deliberately builds no Fedora package
-for software with its own COPR. Fedora and Arch also install Switchworks, the coding-agent control plane
+for software with its own COPR. Fedora, Arch and macOS also install Switchworks, the coding-agent control plane
 (`switchworks` from the `jmsqrd/switchworks` COPR on Fedora; on Arch, the
 `switchworks-x86_64.pkg.tar.zst` asset of its latest GitHub release, verified against
-the release's published SHA-256 and installed with `pacman -U`). Fedora and Arch also install Cockpit with file management, package
+the release's published SHA-256 and installed with `pacman -U`; on macOS, the release's
+`Switchworks.app`, with its `swk` command linked into `~/.local/bin`). Fedora and Arch also install Cockpit with file management, package
 updates, Podman containers, and storage/LVM support, and start `cockpit.socket` for access at `https://localhost:9090`.
 Before their first `dnf` or `pacman` call, every Fedora and Arch workstation profile
 (games, big-games and games-repo included) points the distro repositories at Purdue's RCAC mirror:

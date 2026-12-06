@@ -64,7 +64,8 @@ Core parity is default. Full contains the additional heavy developer and optiona
 | `zip` (F) | core | Homebrew zip |
 | `ookla-speedtest-bin` (A), `powershell` (F), `powershell-bin` (A) | core | Official native CLI; owner-aware reconciliation (Ookla presence-only) |
 | `crush` (F), `crush-bin` (A) | core | Crush via Charm's `charmbracelet/tap/crush` formula. goose is retired on every platform: the `block-goose` cask, `block-goose-cli` formula, a `Goose.app` installed another way and `~/.local/bin/goose` are removed (its config stays). OpenCode's cask, formula, DMG app, native `~/.opencode/bin` install and installer PATH lines are removed |
-| `balun` (F), `balun-bin` (A), `transom` (F), `transom-bin` (A), `tributary` (F), `tributary-bin` (A) | core | Verified jm2 release app; preserve local source checkouts |
+| `balun` (F), `balun-bin` (A), `transom` (F), `transom-bin` (A), `tributary` (F), `tributary-bin` (A) | core | Verified jm2 release app, kept at the newest stable release; preserve local source checkouts |
+| `switchworks` (A/F) | core | Verified jm2/switchworks release app (menu bar), kept at the newest stable release; its bundled `swk` is linked into `~/.local/bin` |
 | `gnome-icon-theme` (A), `gnome-icon-theme-symbolic` (A) | core | adwaita-icon-theme; native desktop appearance managed separately |
 | `transmission` (F), `transmission-daemon` (F), `transmission-gtk` (F), `transmission-remote-gtk` (F) | core | transmission-cli; no daemon enablement or Linux GTK service UI |
 | `sit-git` (A) | core | unar handles legacy StuffIt archives; no unreviewed source build |
@@ -80,7 +81,7 @@ Core parity is default. Full contains the additional heavy developer and optiona
 | `airshipper` (A), `maniadrive` (A), `openarena` (A), `tremulous-grangerhub-bin` (A), `unigine-heaven` (A) | exception | No reviewed maintained native ARM64 artifact in this manifest; no arbitrary source builds |
 | `tuxracer` (A) | excluded | Inventoried Extreme Tux Racer is a Store app |
 | `bugdom` (A), `bugdom2` (A), `mightymike` (A), `nanosaur` (A), `nanosaur2` (A), `ottomatic` (A) | full | Checksum-pinned Jorio app release; bundled resources only |
-| `cro-mag-rally-net` (A) | full | Checksum-pinned jm2/CroMagRally fork release; provenance receipt |
+| `cro-mag-rally-net` (A) | full | Checksum-pinned jm2/CroMagRally fork release; replaces any other Cro-Mag Rally |
 | `vulkan-devel` (A), `vulkan-loader` (F), `vulkan-tools` (F), `vulkan-validation-layers` (F) | full | Homebrew Vulkan loader/headers/tools, SPIR-V tools and MoltenVK; no Linux GPU drivers or global ICD override |
 | `boost` (A), `boost-devel` (F) | full | Homebrew boost |
 | `dbus-devel` (F) | full | Homebrew dbus |

@@ -64,10 +64,10 @@
     "note": "Approved app release contains its resources. No additional data directory to populate."
   },
   {
-    "name": "Quake III / ioquake3 / Quake3e",
+    "name": "Quake III / Quake3e",
     "ids": [
-      "com.macsourceports.ioquake3",
-      "org.quake3e.quake3e"
+      "org.quake3e.quake3e",
+      "com.macsourceports.ioquake3"
     ],
     "directories": [
       "~/Library/Application Support/Quake3"
@@ -99,6 +99,45 @@
     ],
     "note": "Populate base/ from DOOM 3 1.3.1, not BFG Edition. Optional Resurrection of Evil data goes in d3xp/.",
     "source": "https://www.macsourceports.com/game/doom3"
+  },
+  {
+    "name": "DOOM 3 BFG Edition / RBDOOM-3-BFG",
+    "ids": [
+      "com.macsourceports.RBDoom3BFG"
+    ],
+    "note": "Needs your own DOOM 3: BFG Edition data (its base/ folder, from Steam or GOG). The app carries RBDOOM-3-BFG's own shaders and baked lighting data; follow Mac Source Ports' instructions for where its base/ goes.",
+    "source": "https://github.com/MacSourcePorts/MSPBuildSystem/releases/tag/RBDOOM-3-BFG_1.6.0-2025-05-16"
+  },
+  {
+    "name": "Quake 4 / openQ4",
+    "ids": [
+      "com.macsourceports.openQ4",
+      "com.darkmatter.openq4"
+    ],
+    "note": "Needs your own Quake 4 data (q4base/, patched to 1.4.2). openQ4 finds a Steam or GOG install by itself; otherwise start it with +set fs_basepath naming the folder that holds q4base/ (not q4base/ itself), and never copy Quake 4's .pk4 files into the app. Saves and configs go to ~/Library/Application Support/openQ4.",
+    "source": "https://github.com/MacSourcePorts/MSPBuildSystem/releases/tag/openQ4_v0.15.0"
+  },
+  {
+    "name": "Enemy Territory: QUAKE Wars / openETQW",
+    "ids": [
+      "io.github.jm2.openetqw"
+    ],
+    "directories": [
+      "~/Library/Application Support/openETQW/base"
+    ],
+    "required": [
+      "pak000.pk4",
+      "pak001.pk4",
+      "pak002.pk4",
+      "pak003.pk4",
+      "pak004.pk4",
+      "pak005.pk4",
+      "pak006.pk4",
+      "pak007.pk4",
+      "pak008.pk4"
+    ],
+    "note": "Needs an ET:QW install patched to 1.5 (pak000-pak004 from the game, pak005-pak008 from the patch). Copy its base/ (paks, megatextures and video) here, or let openETQW find a retail, Steam or CrossOver install, or pick the folder at its first-run prompt. Configs, logs and the shader cache also go to ~/Library/Application Support/openETQW.",
+    "source": "https://github.com/jm2/openETQW/releases/tag/v0.1.1"
   },
   {
     "name": "Quake II / Yamagi",

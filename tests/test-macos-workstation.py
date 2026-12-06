@@ -715,9 +715,19 @@ class ConfigurationTests(unittest.TestCase):
         core = self.obj.selected_apps()
         self.assertFalse(any(a.get('repo', '').startswith('jorio') for a in core))
         self.obj.args.profile = 'full'
-        fork = next(a for a in self.obj.selected_apps() if a.get('strict_source'))
+        fork = next(a for a in self.obj.selected_apps() if a['id'] == 'io.jor.cromagrally')
         self.assertEqual(fork['repo'], 'jm2/CroMagRally')
         self.assertEqual(len(fork['sha256']), 64)
+        self.assertFalse(any('strict_source' in a for a in self.obj.manifest['apps']))
+        # The engines crossdock carries that publish Mac builds are full-profile games.
+        games = {a['name']: a for a in self.obj.selected_apps() if a.get('game')}
+        for name in ('openQ4', 'openETQW', 'Quake3e', 'RBDOOM-3-BFG', 'dhewm3', 'yquake2', 'Prey2006'):
+            self.assertEqual(len(games[name]['sha256']), 64, name)
+        self.assertNotIn('ioquake3', games)
+        # Switchworks is core on Linux and macOS, with its node CLI on PATH.
+        self.obj.args.profile = 'core'
+        switchworks = next(a for a in self.obj.selected_apps() if a['name'] == 'Switchworks')
+        self.assertEqual(switchworks['cli'], {'swk': 'Contents/MacOS/swk'})
         self.assertFalse(any('mas' == n for values in self.obj.manifest['formulae'].values() for n in values))
 
     def test_checksum_failure_precedes_install_and_mount_always_detaches(self):
@@ -737,12 +747,129 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual([args[1] for args in calls], ['attach', 'detach'])
 
     def test_unverified_cromag_is_never_adopted_by_bundle_id_alone(self):
-        app = next(a for a in self.obj.manifest['apps'] if a.get('strict_source'))
+        app = next(a for a in self.obj.manifest['apps'] if a['id'] == 'io.jor.cromagrally')
+        self.obj.args = w.arguments([])
         self.obj.preview = True
-        self.obj.direct_app(app, {'path': self.home / 'Cro-Mag Rally.app'})
+        self.obj.direct_app(app, {'path': self.home / 'Cro-Mag Rally.app', 'info': {'CFBundleExecutable': 'CroMagRally'}})
         self.assertEqual(self.obj.events[-1]['status'], 'DRIFT')
-        self.assertIn('jm2/CroMagRally', self.obj.events[-1]['detail'])
+        self.assertIn('replace with jm2/CroMagRally ' + app['tag'], self.obj.events[-1]['detail'])
         self.assertNotIn('apps', self.obj.receipts)
+
+    def test_pinned_game_installs_converges_and_replaces_older_copies(self):
+        # openETQW ships a .tar.gz holding openETQW.app in one top-level folder.
+        app = dict(next(a for a in self.obj.manifest['apps'] if a['name'] == 'openETQW'))
+        self.assertTrue(app['asset'].endswith('.tar.gz'))
+        build = self.root / 'build'
+        def tarball(payload):
+            bundle = build / 'openetqw-macos-arm64/openETQW.app'
+            if build.exists():
+                w.shutil.rmtree(build)
+            (bundle / 'Contents/MacOS').mkdir(parents=True)
+            (bundle / 'Contents/MacOS/openETQW-client_arm64').write_text(payload)
+            with (bundle / 'Contents/Info.plist').open('wb') as stream:
+                plistlib.dump({'CFBundleIdentifier': app['id'], 'CFBundleExecutable': 'openETQW-client_arm64'}, stream)
+            archive = self.root / (payload + '.tar.gz')
+            with w.tarfile.open(archive, 'w:gz') as out:
+                out.add(build / 'openetqw-macos-arm64', arcname='openetqw-macos-arm64')
+            return archive
+        calls = []
+        def command(argv, **kwargs):
+            name = Path(str(argv[0])).name
+            calls.append(name)
+            if name == 'tar':
+                with w.tarfile.open(argv[2]) as contents:
+                    safe = {'filter': 'data'} if hasattr(w.tarfile, 'data_filter') else {}
+                    contents.extractall(argv[4], **safe)
+            elif name == 'ditto':
+                w.shutil.copytree(argv[1], argv[2])
+            elif name == 'mv':
+                w.shutil.move(str(argv[-2]), str(argv[-1]))
+            elif name == 'rm':
+                w.shutil.rmtree(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        self.obj.applications.mkdir(parents=True, exist_ok=True)
+        self.obj.args = w.arguments(['--profile', 'full'])
+        installed = self.obj.applications / 'openETQW.app'
+        executable = installed / 'Contents/MacOS/openETQW-client_arm64'
+        current = {'path': installed, 'info': {'CFBundleExecutable': 'openETQW-client_arm64'}}
+        def run(payload, current):
+            archive = tarball(payload)
+            def download(url, checksum, target):
+                self.assertTrue(url.endswith('/jm2/openETQW/releases/download/' + app['tag'] + '/' + app['asset']), url)
+                w.shutil.copy(archive, target)
+                return checksum
+            calls.clear()
+            with patch.object(self.obj, 'download_verified', side_effect=download), \
+                    patch.object(self.obj, 'validate_app', return_value={'CFBundleExecutable': 'openETQW-client_arm64'}), \
+                    patch.object(self.obj, 'scan_apps', return_value=[]), \
+                    patch.object(self.obj, 'command', side_effect=command):
+                self.obj.direct_app(app, current)
+        # Missing: installed from the pinned archive.
+        run('v0.1.1', None)
+        self.assertEqual(executable.read_text(), 'v0.1.1')
+        self.assertEqual(self.obj.events[-1]['status'], 'CHANGED')
+        receipt = self.obj.receipts['apps'][app['id']]
+        self.assertEqual((receipt['tag'], receipt['sha256'], receipt['path']), (app['tag'], app['sha256'], str(installed)))
+        # Converged: nothing is downloaded.
+        with patch.object(self.obj, 'download_verified', side_effect=AssertionError('no download')):
+            self.obj.direct_app(app, current)
+        self.assertEqual(self.obj.events[-1]['status'], 'CURRENT')
+        # A new reviewed pin replaces the copy this tool installed, in place.
+        app.update(tag='v0.1.2', asset='openetqw-0.1.2-macos-arm64-unsigned.tar.gz', sha256='c' * 64)
+        run('v0.1.2', current)
+        self.assertEqual(executable.read_text(), 'v0.1.2')
+        self.assertEqual(self.obj.events[-1]['detail'], 'updated to jm2/openETQW v0.1.2')
+        self.assertEqual(sorted(p.name for p in self.obj.applications.iterdir()), ['openETQW.app'])
+        # An identical copy installed some other way is adopted without copying.
+        del self.obj.receipts['apps'][app['id']]
+        run('v0.1.2', current)
+        self.assertEqual(self.obj.events[-1]['status'], 'CURRENT')
+        self.assertIn('adopted', self.obj.events[-1]['detail'])
+        self.assertNotIn('ditto', calls)
+        self.assertEqual(self.obj.receipts['apps'][app['id']]['sha256'], 'c' * 64)
+        # An older copy installed some other way is replaced.
+        del self.obj.receipts['apps'][app['id']]
+        executable.write_text('v0.0.9')
+        run('v0.1.2', current)
+        self.assertEqual(executable.read_text(), 'v0.1.2')
+        self.assertEqual(self.obj.events[-1]['status'], 'CHANGED')
+        # --no-upgrade keeps any installed copy and never downloads.
+        executable.write_text('v0.0.9')
+        self.obj.args = w.arguments(['--profile', 'full', '--no-upgrade'])
+        with patch.object(self.obj, 'download_verified', side_effect=AssertionError('no download')):
+            self.obj.direct_app(app, current)
+        self.assertEqual(self.obj.events[-1]['detail'], 'kept at its current release (--no-upgrade)')
+        # Preview compares receipts offline.
+        self.obj.args = w.arguments(['--profile', 'full'])
+        self.obj.preview = True
+        self.obj.direct_app(app, current)
+        self.assertEqual(self.obj.events[-1]['status'], 'DRIFT')
+
+    def test_tar_release_rejects_links_and_escapes(self):
+        archive = self.root / 'bad.tar.gz'
+        link = self.root / 'link'
+        link.symlink_to('/etc')
+        with w.tarfile.open(archive, 'w:gz') as out:
+            out.add(link, arcname='x/openETQW.app')
+        with patch.object(self.obj, 'command', side_effect=AssertionError('never extracted')), \
+                self.assertRaises(RuntimeError):
+            self.obj.extract_checked(archive, self.root)
+
+    def test_bundled_cli_of_a_github_release_links_only_the_verified_copy(self):
+        app = next(a for a in self.obj.manifest['apps'] if a['name'] == 'Switchworks')
+        bundle = self.obj.applications / 'Switchworks.app'
+        self.write_app(bundle, app['id'])
+        (bundle / 'Contents/MacOS').mkdir()
+        swk = bundle / 'Contents/MacOS/swk'
+        swk.write_text('#!/bin/sh\n'); swk.chmod(0o755)
+        self.obj.apps = self.obj.scan_apps()
+        # --no-upgrade keeps an unverified copy, so its command is not linked.
+        self.obj.attempt('Switchworks', self.obj.application, app)
+        self.assertEqual(self.obj.events[-1]['status'], 'MANUAL')
+        self.assertFalse((self.home / '.local/bin/swk').exists())
+        self.obj.receipts['apps'] = {app['id']: {'path': str(bundle)}}
+        self.obj.application(app)
+        self.assertEqual(os.readlink(self.home / '.local/bin/swk'), str(swk))
 
     def test_android_stable_selection_and_one_root(self):
         # `android sdk list --all` rows: installed packages (with "->" updates)

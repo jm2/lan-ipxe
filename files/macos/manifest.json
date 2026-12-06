@@ -297,10 +297,9 @@
       "id": "io.github.jm2.Balun",
       "profile": "core",
       "repo": "jm2/balun",
-      "tag": "v0.2.2",
+      "tag": "v0.2.5",
       "asset": "balun-macos-aarch64.dmg",
-      "sha256": "1a6cf4d1287013e32b2e51c26dd7bd8eaf190125fea7303e119e043fa454419b",
-      "strict_source": false
+      "sha256": "2ceb57a30baf53526e36284e64c9dbb5388f63926cffa007eb0896f7b3b2de6b"
     },
     {
       "name": "Transom",
@@ -308,10 +307,9 @@
       "id": "io.github.jm2.Transom",
       "profile": "core",
       "repo": "jm2/transom",
-      "tag": "v0.1.0",
+      "tag": "v0.1.2",
       "asset": "transom-macos-aarch64.dmg",
-      "sha256": "426d06b7f20c464a9464ef386c83cc3c093158929f3daee9a6814ddcaf5d554f",
-      "strict_source": false
+      "sha256": "776032755e6ad320d5d488b741e921a5c9f1ff1f104f9218634f17715a06f13b"
     },
     {
       "name": "Tributary",
@@ -320,10 +318,20 @@
       "alternatives": ["io.github.tributary.Tributary"],
       "profile": "core",
       "repo": "jm2/tributary",
-      "tag": "v0.7.3",
+      "tag": "v0.7.5",
       "asset": "tributary-macos-aarch64.dmg",
-      "sha256": "3d49ddd88092828ba0434e86b56fee2d886fdfbc7af0b881eac45e02385e30e5",
-      "strict_source": false
+      "sha256": "16f4647015aedf6777298e571e172d7703b67c47edefdb6ac0c4885598e959c4"
+    },
+    {
+      "name": "Switchworks",
+      "app": "Switchworks.app",
+      "id": "io.github.jm2.Switchworks",
+      "profile": "core",
+      "repo": "jm2/switchworks",
+      "tag": "v0.1.8",
+      "asset": "switchworks-macos-aarch64.dmg",
+      "sha256": "d89710305725a12988ae776a437cf8aedc82c5f797230d7fd36172309ff70953",
+      "cli": {"swk": "Contents/MacOS/swk"}
     },
     {
       "name": "Cro-Mag Rally",
@@ -332,10 +340,9 @@
       "id": "io.jor.cromagrally",
       "profile": "full",
       "repo": "jm2/CroMagRally",
-      "tag": "v3.1.1",
-      "asset": "CroMagRally-3.1.1-mac.dmg",
-      "sha256": "0342240b417c23a62d8972323fca5ed6a2c07935844bb790dc1ae5a21b5a6a99",
-      "strict_source": true
+      "tag": "v3.2.0",
+      "asset": "CroMagRally-3.2.0-mac-unsigned.dmg",
+      "sha256": "cdbdcfe71174bc8399c40f6dff21799a76cbd563838aa283386a3d9ffa4a36ca"
     },
     {
       "name": "Billy Frontier",
@@ -346,8 +353,7 @@
       "repo": "jorio/BillyFrontier",
       "tag": "v1.1.1",
       "asset": "BillyFrontier-1.1.1-mac.dmg",
-      "sha256": "d8200ed658786406d0f8ef3ad56ed9eb3a0c4223a689685888e1454d1bb2de1e",
-      "strict_source": false
+      "sha256": "d8200ed658786406d0f8ef3ad56ed9eb3a0c4223a689685888e1454d1bb2de1e"
     },
     {
       "name": "Bugdom",
@@ -358,8 +364,7 @@
       "repo": "jorio/Bugdom",
       "tag": "1.3.4",
       "asset": "Bugdom-1.3.4-mac.dmg",
-      "sha256": "9797091290e29336e74f8d3692589acd5accc53bccf085e6aeb8636552349644",
-      "strict_source": false
+      "sha256": "9797091290e29336e74f8d3692589acd5accc53bccf085e6aeb8636552349644"
     },
     {
       "name": "Bugdom 2",
@@ -370,8 +375,7 @@
       "repo": "jorio/Bugdom2",
       "tag": "v4.0.0",
       "asset": "Bugdom2-4.0.0-mac.dmg",
-      "sha256": "c962aa3f135d829c2d4409a757480aebac0d1d6dd3fadfcf578503f85445175f",
-      "strict_source": false
+      "sha256": "c962aa3f135d829c2d4409a757480aebac0d1d6dd3fadfcf578503f85445175f"
     },
     {
       "name": "Mighty Mike",
@@ -382,8 +386,7 @@
       "repo": "jorio/MightyMike",
       "tag": "v3.0.2",
       "asset": "MightyMike-3.0.2-mac.dmg",
-      "sha256": "7643e45f480ef148655ab76790b8fa5b7688f041bf174244f8741e285e6092d9",
-      "strict_source": false
+      "sha256": "7643e45f480ef148655ab76790b8fa5b7688f041bf174244f8741e285e6092d9"
     },
     {
       "name": "Nanosaur",
@@ -394,8 +397,7 @@
       "repo": "jorio/Nanosaur",
       "tag": "v1.4.4",
       "asset": "Nanosaur-1.4.4-mac.dmg",
-      "sha256": "fac89eae8f51d3b4462e6aae1c858f017ed7b2738b4d8a99852933b1d5d7dc12",
-      "strict_source": false
+      "sha256": "fac89eae8f51d3b4462e6aae1c858f017ed7b2738b4d8a99852933b1d5d7dc12"
     },
     {
       "name": "Nanosaur 2",
@@ -406,8 +408,7 @@
       "repo": "jorio/Nanosaur2",
       "tag": "v2.1.0",
       "asset": "Nanosaur2-2.1.0-mac.dmg",
-      "sha256": "c2f81e0ac2b73f845d92a13d19b7fc6b83da8761d6453c2b8a34e2e2cfe1674b",
-      "strict_source": false
+      "sha256": "c2f81e0ac2b73f845d92a13d19b7fc6b83da8761d6453c2b8a34e2e2cfe1674b"
     },
     {
       "name": "Otto Matic",
@@ -418,8 +419,7 @@
       "repo": "jorio/OttoMatic",
       "tag": "4.0.1",
       "asset": "OttoMatic-4.0.1-mac.dmg",
-      "sha256": "2936a98e6f7d44c31cd08be7ecd11c817a83feaf80c307f77863812083c477ca",
-      "strict_source": false
+      "sha256": "2936a98e6f7d44c31cd08be7ecd11c817a83feaf80c307f77863812083c477ca"
     },
     {
       "name": "Codex desktop",
@@ -463,18 +463,49 @@
       "sha256": "1da89b17f0dabb6b35f38c307f08ba6cecb29fa3103b28bff9e2ba165c73ad71"
     },
     {
-      "name": "ioquake3",
+      "name": "RBDOOM-3-BFG",
       "game": true,
-      "app": "ioquake3.app",
-      "id": "com.macsourceports.ioquake3",
+      "app": "RBDoom3BFG.app",
+      "id": "com.macsourceports.RBDoom3BFG",
       "profile": "full",
       "repo": "MacSourcePorts/MSPBuildSystem",
-      "tag": "ioq3_1.36_2026-07-25",
-      "asset": "ioquake3_universal2_2026-07-25.dmg",
-      "sha256": "fab4eaf8c7a9b858eea25e61db400da2ce9bfba89339d164e8e2908489629977",
-      "alternatives": [
-        "org.quake3e.quake3e"
-      ]
+      "tag": "RBDOOM-3-BFG_1.6.0-2025-05-16",
+      "asset": "RBDoom3BFG-1.6.0.dmg",
+      "sha256": "b1f524ba56545953d43fba4a5a5a9b831560216a5eb163e844602a744e9f19b3"
+    },
+    {
+      "name": "openQ4",
+      "game": true,
+      "app": "openQ4.app",
+      "id": "com.macsourceports.openQ4",
+      "alternatives": ["com.darkmatter.openq4"],
+      "profile": "full",
+      "repo": "MacSourcePorts/MSPBuildSystem",
+      "tag": "openQ4_v0.15.0",
+      "asset": "openQ4-0.15.0.dmg",
+      "sha256": "ecfdf93415e1ed7635358ff38a2691606e5f0e4cc0004b71e9a8025532cd64b2"
+    },
+    {
+      "name": "openETQW",
+      "game": true,
+      "app": "openETQW.app",
+      "id": "io.github.jm2.openetqw",
+      "profile": "full",
+      "repo": "jm2/openETQW",
+      "tag": "v0.1.1",
+      "asset": "openetqw-0.1.1-macos-arm64-unsigned.tar.gz",
+      "sha256": "8cbb3aceda33cb330bde7d22a6e75f5c20efd5c39185def90b1d0c4cd98d4a18"
+    },
+    {
+      "name": "Quake3e",
+      "game": true,
+      "app": "Quake3e.app",
+      "id": "org.quake3e.quake3e",
+      "profile": "full",
+      "repo": "MacSourcePorts/MSPBuildSystem",
+      "tag": "Quake3e_1.32e-20261130",
+      "asset": "Quake3e-1.32e-20261130.dmg",
+      "sha256": "c738aa3beb2352c61c9ff018b1cd06642e124c8b0da1a52112de465d89260ee4"
     },
     {
       "name": "Unreal Tournament",

@@ -736,87 +736,81 @@ class Workstation:
         return data['tag_name'], asset['name'], digest[7:]
 
     def direct_app(self, app, current):
+        # Vendor download URLs (Zed, Codex) update themselves: installed when
+        # missing, then left to their own updaters.
+        if 'repo' not in app:
+            if current:
+                self.emit('CURRENT', app['name'], 'existing app retained (it updates itself)'); return
+            if self.preview:
+                self.emit('DRIFT', app['name'], 'install ' + app['url']); return
+            self.install_release(app, None, 'vendor-current', None, app['url'])
+            return
+        # GitHub releases converge: an installed copy that is not the resolved
+        # release (the reviewed pin for full-profile games, the newest stable
+        # release for core apps, the newest RC/preview for channel apps) is
+        # replaced in place, whoever installed it; an identical copy is adopted.
+        # Game data and settings live outside the bundles.
+        if current and self.args.no_upgrade:
+            self.emit('CURRENT', app['name'], 'kept at its current release (--no-upgrade)'); return
         receipt = self.receipts.get('apps', {}).get(app['id'], {})
-        if app.get('channel') == 'prerelease' and app.get('repo'):
-            return self.channel_app(app, current, receipt)
-        if current and not app.get('strict_source'):
-            self.emit('CURRENT', app['name'], 'existing native app retained'); return
-        if current and receipt.get('repo') == app.get('repo') and receipt.get('sha256') == app.get('sha256'):
-            executable = current['path'] / 'Contents/MacOS' / current['info']['CFBundleExecutable']
-            if hashlib.sha256(executable.read_bytes()).hexdigest() == receipt.get('executable_sha256'):
-                self.emit('CURRENT', app['name'], 'verified ' + app['repo']); return
         if self.preview:
-            self.emit('DRIFT', app['name'], 'verify/reconcile ' + app.get('repo', app.get('url', 'release'))); return
+            if app.get('channel') == 'prerelease' or app['profile'] != 'full':
+                self.emit('CURRENT' if current else 'DRIFT', app['name'],
+                          'newest ' + app['repo'] + ' release checked during apply'); return
+            if current and self.receipt_current(app, current, receipt, app['sha256']):
+                self.emit('CURRENT', app['name'], 'verified ' + app['repo'] + ' ' + app['tag']); return
+            self.emit('DRIFT', app['name'], ('replace with ' if current else 'install ') + app['repo'] + ' ' + app['tag']); return
+        tag, asset, checksum = self.release(app)
+        if current and self.receipt_current(app, current, receipt, checksum):
+            self.emit('CURRENT', app['name'], 'verified ' + app['repo'] + ' ' + tag); return
+        url = 'https://github.com/' + app['repo'] + '/releases/download/' + urllib.parse.quote(tag, safe='') + '/' + asset
+        self.install_release(app, current, tag, checksum, url)
+
+    def receipt_current(self, app, current, receipt, checksum):
+        if receipt.get('repo') != app['repo'] or receipt.get('sha256') != checksum or receipt.get('path') != str(current['path']):
+            return False
+        executable = current['path'] / 'Contents/MacOS' / current['info'].get('CFBundleExecutable', '')
+        return executable.is_file() and hashlib.sha256(executable.read_bytes()).hexdigest() == receipt.get('executable_sha256')
+
+    @contextlib.contextmanager
+    def release_root(self, artifact, folder):
+        # A DMG's volume holds the app at its top level; a .tar.gz release holds
+        # it at the top or in one top-level folder.
+        if artifact.name.endswith('.tar.gz'):
+            self.extract_checked(artifact, folder)
+            yield folder
+        else:
+            with self.mounted(artifact) as mount:
+                yield mount
+
+    def extract_checked(self, archive, folder):
+        with tarfile.open(archive) as contents:
+            for member in contents.getmembers():
+                if member.name.startswith('/') or '..' in Path(member.name).parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+                    raise RuntimeError('Unexpected archive member')
+        self.command(['/usr/bin/tar', '-xzf', archive, '-C', folder], mutate=True)
+
+    def install_release(self, app, current, tag, checksum, url):
+        archive = '.tar.gz' if urllib.parse.urlparse(url).path.endswith('.tar.gz') else '.dmg'
         with tempfile.TemporaryDirectory(prefix='macos-workstation-') as temporary:
-            image = Path(temporary) / 'release.dmg'
-            if 'repo' in app:
-                tag, asset, checksum = self.release(app)
-                url = 'https://github.com/' + app['repo'] + '/releases/download/' + urllib.parse.quote(tag, safe='') + '/' + asset
-            else:
-                tag, checksum, url = 'vendor-current', None, app['url']
-            digest = self.download_verified(url, checksum, image)
-            with self.mounted(image) as mount:
+            artifact = Path(temporary) / ('release' + archive)
+            digest = self.download_verified(url, checksum, artifact)
+            contents = Path(temporary) / 'contents'
+            contents.mkdir()
+            with self.release_root(artifact, contents) as root:
                 ids = app_ids(app)
-                candidates = [p for p in mount.glob('*.app') if read_plist(p / 'Contents/Info.plist').get('CFBundleIdentifier', '').lower() in ids]
+                found = list(root.glob('*.app')) + (list(root.glob('*/*.app')) if archive == '.tar.gz' else [])
+                candidates = [p for p in found if read_plist(p / 'Contents/Info.plist').get('CFBundleIdentifier', '').lower() in ids]
                 if len(candidates) != 1:
                     raise RuntimeError('Expected one matching app in ' + app['name'] + ' release')
                 source = candidates[0]
                 info = self.validate_app(source, app, signed=not checksum)
                 executable_digest = hashlib.sha256((source / 'Contents/MacOS' / info['CFBundleExecutable']).read_bytes()).hexdigest()
-                # Unknown Cro-Mag copy may be adopted only after exact executable comparison.
                 if current:
-                    existing = current['path'] / 'Contents/MacOS' / current['info']['CFBundleExecutable']
-                    if hashlib.sha256(existing.read_bytes()).hexdigest() != executable_digest:
-                        raise Deferred('Existing Cro-Mag Rally is not the approved fork executable; move its app aside and rerun (data stays untouched)')
-                    destination = current['path']
-                else:
-                    destination = self.applications / app['app']
-                    if destination.exists():
-                        raise Deferred('Application destination collision: ' + str(destination))
-                    staged = self.applications / ('.lan-ipxe-' + uuid.uuid4().hex + '.app')
-                    privileged = not os.access(self.applications, os.W_OK)
-                    prefix = ['/usr/bin/sudo'] if privileged else []
-                    try:
-                        self.command(prefix + ['/usr/bin/ditto', source, staged], mutate=True, capture=not privileged)
-                        self.validate_app(staged, app, signed=not checksum)
-                        self.command(prefix + ['/bin/mv', '-n', staged, destination], mutate=True, capture=not privileged)
-                        if staged.exists():
-                            raise RuntimeError('Application destination appeared during install')
-                    finally:
-                        if staged.exists():
-                            self.command(prefix + ['/bin/rm', '-rf', staged], mutate=True, capture=not privileged)
-                self.receipts.setdefault('apps', {})[app['id']] = {'repo': app.get('repo'), 'tag': tag, 'sha256': digest,
-                    'path': str(destination), 'executable_sha256': executable_digest}
-                self.apps = self.scan_apps()
-                self.emit('CHANGED', app['name'], 'verified release ' + tag)
-
-    def channel_app(self, app, current, receipt):
-        # Engines that ship only as release candidates/previews (OldUnreal's UT
-        # patches): install when missing and replace any copy, ours or not,
-        # whose release is not the newest. Game data lives outside the bundle.
-        if current and self.args.no_upgrade:
-            self.emit('CURRENT', app['name'], 'kept at its current release (--no-upgrade)'); return
-        if self.preview:
-            self.emit('CURRENT' if current else 'DRIFT', app['name'],
-                      'newest ' + app['repo'] + ' release candidate/preview checked during apply'); return
-        tag, asset, checksum = self.release(app)
-        if current and receipt.get('tag') == tag and receipt.get('sha256') == checksum \
-                and receipt.get('path') == str(current['path']):
-            executable = current['path'] / 'Contents/MacOS' / current['info']['CFBundleExecutable']
-            if executable.is_file() and hashlib.sha256(executable.read_bytes()).hexdigest() == receipt.get('executable_sha256'):
-                self.emit('CURRENT', app['name'], app['repo'] + ' ' + tag); return
-        url = 'https://github.com/' + app['repo'] + '/releases/download/' + urllib.parse.quote(tag, safe='') + '/' + asset
-        with tempfile.TemporaryDirectory(prefix='macos-workstation-') as temporary:
-            image = Path(temporary) / 'release.dmg'
-            digest = self.download_verified(url, checksum, image)
-            with self.mounted(image) as mount:
-                ids = app_ids(app)
-                candidates = [p for p in mount.glob('*.app') if read_plist(p / 'Contents/Info.plist').get('CFBundleIdentifier', '').lower() in ids]
-                if len(candidates) != 1:
-                    raise RuntimeError('Expected one matching app in ' + app['name'] + ' release')
-                source = candidates[0]
-                info = self.validate_app(source, app)
-                executable_digest = hashlib.sha256((source / 'Contents/MacOS' / info['CFBundleExecutable']).read_bytes()).hexdigest()
+                    existing = current['path'] / 'Contents/MacOS' / current['info'].get('CFBundleExecutable', '')
+                    if existing.is_file() and hashlib.sha256(existing.read_bytes()).hexdigest() == executable_digest:
+                        self.record_release(app, tag, digest, current['path'], executable_digest)
+                        self.emit('CURRENT', app['name'], 'adopted the identical ' + app.get('repo', 'vendor') + ' ' + tag); return
                 destination = current['path'] if current else self.applications / app['app']
                 if not current and destination.exists():
                     raise Deferred('Application destination collision: ' + str(destination))
@@ -827,7 +821,7 @@ class Workstation:
                 prefix = ['/usr/bin/sudo'] if privileged else []
                 try:
                     self.command(prefix + ['/usr/bin/ditto', source, staged], mutate=True, capture=not privileged)
-                    self.validate_app(staged, app)
+                    self.validate_app(staged, app, signed=not checksum)
                     if current:
                         self.command(prefix + ['/bin/mv', destination, backup], mutate=True, capture=not privileged)
                     self.command(prefix + ['/bin/mv', '-n', staged, destination], mutate=True, capture=not privileged)
@@ -841,10 +835,13 @@ class Workstation:
                     for leftover in (staged, backup):
                         if leftover.exists():
                             self.command(prefix + ['/bin/rm', '-rf', leftover], mutate=True, capture=not privileged)
-        self.receipts.setdefault('apps', {})[app['id']] = {'repo': app['repo'], 'tag': tag, 'sha256': digest,
-            'path': str(destination), 'executable_sha256': executable_digest}
+        self.record_release(app, tag, digest, destination, executable_digest)
+        self.emit('CHANGED', app['name'], ('updated to ' if current else 'installed ') + app.get('repo', 'vendor release') + ' ' + tag)
+
+    def record_release(self, app, tag, digest, path, executable_digest):
+        self.receipts.setdefault('apps', {})[app['id']] = {'repo': app.get('repo'), 'tag': tag, 'sha256': digest,
+            'path': str(path), 'executable_sha256': executable_digest}
         self.apps = self.scan_apps()
-        self.emit('CHANGED', app['name'], ('updated to ' if current else 'installed ') + app['repo'] + ' ' + tag)
 
     def application(self, app):
         current = self.app_for(app)
@@ -877,7 +874,12 @@ class Workstation:
                     self.emit('DRIFT', app['name'] + ' CLI', 'link bundled command after app installation'); return
                 raise RuntimeError('App missing for bundled CLI: ' + app['name'])
             if not self.preview:
-                self.validate_app(current['path'], app, signed=True)
+                if app.get('repo'):
+                    # Checksum-verified GitHub releases are not always notarized.
+                    if self.receipts.get('apps', {}).get(app['id'], {}).get('path') != str(current['path']):
+                        raise Deferred('Existing ' + app['name'] + ' is not the verified release; rerun without --no-upgrade to link its commands')
+                else:
+                    self.validate_app(current['path'], app, signed=True)
             for name, relative in app['cli'].items():
                 target = current['path'] / relative
                 if not target.is_file() or not os.access(target, os.X_OK):
@@ -895,16 +897,11 @@ class Workstation:
         destination = self.applications / app['folder']
         if destination.exists():
             raise Deferred('Existing engine directory has no matching app; preserve and reconcile manually')
-        import tarfile
         with tempfile.TemporaryDirectory(prefix='macos-engine-') as temporary:
             folder = Path(temporary)
             archive = folder / 'engine.tar.gz'
             self.download_verified(app['url'], app['sha256'], archive)
-            with tarfile.open(archive) as contents:
-                for member in contents.getmembers():
-                    if member.name.startswith('/') or '..' in Path(member.name).parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                        raise RuntimeError('Unexpected archive member')
-            self.command(['/usr/bin/tar', '-xzf', archive, '-C', folder], mutate=True)
+            self.extract_checked(archive, folder)
             source = folder / app['archive_root']
             self.validate_app(source / app['app'], app)
             privileged = [] if os.access(self.applications, os.W_OK) else ['/usr/bin/sudo']
