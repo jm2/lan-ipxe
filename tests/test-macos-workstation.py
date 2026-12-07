@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Behavior checks use temporary homes and fake commands; no workstation installs."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -1422,6 +1424,251 @@ Available packages:
             self.obj.preview = True
             self.obj.direct_app(app, None)
         self.assertEqual(self.obj.events[-1]['status'], 'DRIFT')
+
+
+class GamesRepoTests(unittest.TestCase):
+    """Munki setup against a temporary system root, with sudo's commands played out there."""
+    URLS = ('CatalogURL', 'ManifestURL', 'IconURL', 'ClientResourceURL')
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='macos-games-repo-')
+        self.root = Path(self.temp.name)
+        self.system = self.root / 'system'
+        self.munki = self.system / 'usr/local/munki'
+        self.folder = self.system / 'usr/local/crossdock'
+        self.prefs = self.system / 'Library/Preferences/ManagedInstalls.plist'
+        self.pending = self.system / 'Library/Managed Installs/InstallInfo.plist'
+        self.receipt = self.system / 'var/db/receipts/com.googlecode.munki.core.plist'
+        for path in (self.munki, self.prefs.parent, self.pending.parent, self.receipt.parent):
+            path.mkdir(parents=True)
+        self.binary = b'crossdock binary'
+        self.calls, self.failing, self.reachable, self.team, self.runs = [], None, True, 'T4SK8ZXCXG', 0
+        self.output = contextlib.redirect_stdout(io.StringIO())
+        self.output.__enter__()
+
+    def tearDown(self):
+        self.output.__exit__(None, None, None)
+        self.temp.cleanup()
+
+    def installed_munki(self, version='7.4.2.5903'):
+        (self.munki / 'managedsoftwareupdate').write_text('munki')
+        self.receipt.write_bytes(plistlib.dumps({'PackageVersion': version}))
+
+    def command(self, argv, **kwargs):
+        argv = [str(arg) for arg in argv]
+        self.calls.append(argv)
+        if self.failing and self.failing in ' '.join(argv):
+            raise RuntimeError('told to fail')
+        stdout = 'Developer ID Installer: Someone (' + self.team + ')' if 'pkgutil' in argv[0] else ''
+        if argv[0] == '/usr/bin/sudo':
+            tool, rest = argv[1], argv[2:]
+            if tool == '/usr/bin/install' and rest[0] == '-d':
+                Path(rest[-1]).mkdir(parents=True, exist_ok=True)
+            elif tool == '/usr/bin/install':
+                Path(rest[-1]).write_bytes(Path(rest[-2]).read_bytes())
+                Path(rest[-1]).chmod(int(rest[rest.index('-m') + 1], 8))
+            elif tool == '/usr/bin/defaults' and rest[0] == 'delete':
+                values = self.preferences()
+                del values[rest[2]]
+                self.prefs.write_bytes(plistlib.dumps(values))
+            elif tool == '/usr/bin/defaults':
+                domain, key, kind, value = rest[1:]
+                self.assertEqual((domain + '.plist', kind), (str(self.prefs), '-string'))
+                values = plistlib.loads(self.prefs.read_bytes()) if self.prefs.exists() else {}
+                values[key] = value
+                self.prefs.write_bytes(plistlib.dumps(values))
+            elif tool == '/bin/rm':
+                Path(rest[-1]).unlink(missing_ok=True)
+            elif tool == '/usr/sbin/installer':
+                self.installed_munki()
+            elif tool.endswith('/managedsoftwareupdate'):
+                # What Munki's preflight leaves when the repo checks out.
+                if self.reachable:
+                    (self.folder / 'munki/catalogs').mkdir(parents=True, exist_ok=True)
+            else:
+                raise AssertionError('unexpected command: ' + str(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout, '')
+
+    def download(self, url, sha256, target):
+        self.assertEqual(len(sha256), 64)
+        if url.endswith('.tar.gz'):
+            with tarfile.open(target, 'w:gz') as bundle:
+                info = tarfile.TarInfo(self.pin['member'])
+                info.size = len(self.binary)
+                bundle.addfile(info, io.BytesIO(self.binary))
+        else:
+            Path(target).write_bytes(b'package')
+
+    def run_profile(self, *flags):
+        """One run of the profile; its exit status, and the sudo commands it ran in self.sudo."""
+        obj = w.Workstation(w.arguments(['--profile', 'games-repo', *flags]), home=self.root / 'home',
+                            prefix=self.root / 'brew', applications=self.root / 'Applications')
+        obj.system, obj.root_uid, obj.command = self.system, os.getuid(), self.command
+        obj.download_verified = self.download
+        self.runs += 1
+        obj.run_id += f'-{self.runs}'  # runs of one test share a second
+        self.pin = obj.manifest['games_repo']['crossdock']
+        self.pin['binary_sha256'] = hashlib.sha256(b'crossdock binary').hexdigest()
+        self.calls.clear()
+        status = obj.run()
+        self.obj = obj
+        self.sudo = [call[1:] for call in self.calls if call[0] == '/usr/bin/sudo']
+        return status
+
+    def events(self, kind):
+        # Not the run's own log, which every run writes.
+        return [event['item'] for event in self.obj.events if event['status'] == kind and '/logs/' not in event['item']]
+
+    def preferences(self):
+        return plistlib.loads(self.prefs.read_bytes()) if self.prefs.exists() else {}
+
+    def test_new_mac_then_a_rerun_that_changes_nothing(self):
+        self.assertEqual(self.run_profile(), 0)
+        for name, mode in (('crossdock', 0o755), ('crossdock.gpg', 0o644)):
+            self.assertEqual((self.folder / name).stat().st_mode & 0o777, mode)
+        self.assertEqual((self.folder / 'crossdock').read_bytes(), self.binary)
+        self.assertEqual((self.folder / 'crossdock.gpg').read_bytes(), (ROOT / 'files/keys/game-packages.asc').read_bytes())
+        # crossdock's own preflight, with only the key's fingerprint filled in.
+        installed = (self.munki / 'preflight').read_text().splitlines()
+        changed = [pair for pair in zip((ROOT / 'files/macos/munki-preflight').read_text().splitlines(), installed) if pair[0] != pair[1]]
+        self.assertEqual(changed, [('fingerprint=${CROSSDOCK_FINGERPRINT:-}',
+                                    'fingerprint=${CROSSDOCK_FINGERPRINT:-38C92DEA894BB3E48C50D6F0B48EFCBE62AAFAB2}')])
+        self.assertEqual((self.munki / 'preflight').stat().st_mode & 0o777, 0o755)
+        # Munki takes only disk images from the server.
+        values = self.preferences()
+        self.assertEqual(values['SoftwareRepoURL'], 'http://192.168.1.11:8080/munki/game-packages')
+        self.assertEqual(values['ClientIdentifier'], 'game-packages')
+        self.assertEqual([values[key] for key in self.URLS],
+                         ['file:///usr/local/crossdock/munki/' + name for name in ('catalogs/', 'manifests/', 'icons/', 'client_resources/')])
+        self.assertEqual(self.sudo[-1], [str(self.munki / 'managedsoftwareupdate'), '--checkonly'])
+        # Nothing from core or full.
+        self.assertFalse((self.root / 'brew').exists())
+        self.assertFalse(any('brew' in call[0] or 'xcode-select' in call[0] for call in self.calls))
+
+        self.assertEqual(self.run_profile(), 0)
+        self.assertEqual(self.sudo, [])
+        self.assertEqual(self.events('CHANGED'), [])
+
+    def test_pending_updates_from_unchecked_catalogs_are_dropped_once(self):
+        self.installed_munki()
+        self.prefs.write_bytes(plistlib.dumps({'SoftwareRepoURL': 'http://enthoo:8080/munki/game-packages', 'Other': 'kept'}))
+        self.pending.write_bytes(plistlib.dumps({'managed_installs': [{'postinstall_script': 'unchecked'}]}))
+        # A run that stops at the removal leaves ClientResourceURL for the next one.
+        self.failing = '/bin/rm'
+        self.assertEqual(self.run_profile(), 1)
+        self.assertTrue(self.pending.exists())
+        self.assertNotIn('ClientResourceURL', self.preferences())
+        self.assertFalse(any('managedsoftwareupdate' in call[0] for call in self.sudo), 'no check after a failure')
+        self.failing = None
+        self.assertEqual(self.run_profile(), 0)
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.preferences()['Other'], 'kept')
+        order = [' '.join(call) for call in self.sudo]
+        removal = next(i for i, call in enumerate(order) if call.startswith('/bin/rm -f'))
+        last = next(i for i, call in enumerate(order) if 'ClientResourceURL' in call)
+        self.assertLess(removal, last)
+        # From then on the list comes from checked catalogs, so it stays.
+        self.pending.write_bytes(plistlib.dumps({}))
+        self.assertEqual(self.run_profile(), 0)
+        self.assertTrue(self.pending.exists())
+        # Unless a URL is changed back, even with a run that stops before the removal.
+        for failure, status in (('/bin/rm', 1), (None, 0)):
+            if failure:
+                self.prefs.write_bytes(plistlib.dumps({**self.preferences(), 'CatalogURL': 'http://elsewhere/catalogs/'}))
+            self.failing = failure
+            self.assertEqual(self.run_profile(), status)
+            self.assertEqual(self.pending.exists(), bool(failure))
+        self.assertTrue(self.preferences()['CatalogURL'].startswith('file:'))
+
+    def test_munkis_own_folder_and_hash_checks(self):
+        self.installed_munki()
+        moved = self.system / 'Users/Shared/Munki/InstallInfo.plist'
+        moved.parent.mkdir(parents=True)
+        for path in (moved, self.pending):
+            path.write_bytes(plistlib.dumps({}))
+        self.prefs.write_bytes(plistlib.dumps({'ManagedInstallDir': '/Users/Shared/Munki', 'PackageVerificationMode': 'none'}))
+        self.assertEqual(self.run_profile('--check'), 2)
+        self.assertIn(str(moved), self.events('DRIFT'))
+        self.assertEqual(self.run_profile(), 0)
+        self.assertFalse(moved.exists())
+        self.assertTrue(self.pending.exists(), 'not the folder this Munki uses')
+        self.assertEqual(self.preferences()['PackageVerificationMode'], 'hash_strict')
+
+    def test_munki_keeps_its_settings_until_its_checks_are_in_place(self):
+        self.installed_munki()
+        self.binary = b'another binary'
+        self.assertEqual(self.run_profile(), 1)
+        self.assertFalse((self.folder / 'crossdock').exists())
+        self.assertEqual(self.preferences(), {})
+        self.binary = b'crossdock binary'
+        for failure in ('usr/local/crossdock/crossdock', 'crossdock.gpg', 'preflight'):
+            self.failing = failure
+            self.assertEqual(self.run_profile(), 1, failure)
+            self.assertEqual(self.preferences(), {}, failure)
+
+    def test_another_preflight_is_left_alone(self):
+        self.installed_munki()
+        (self.munki / 'preflight').write_text('#!/bin/sh\necho mine\n')
+        self.assertEqual(self.run_profile(), 2)
+        self.assertEqual((self.munki / 'preflight').read_text(), '#!/bin/sh\necho mine\n')
+        self.assertEqual(self.preferences(), {})
+        self.assertEqual(self.sudo, [])
+
+    def test_changed_and_linked_files(self):
+        self.assertEqual(self.run_profile(), 0)
+        (self.folder / 'crossdock').write_bytes(b'tampered')
+        (self.munki / 'preflight').chmod(0o777)
+        self.assertEqual(self.run_profile('--check'), 2)
+        self.assertEqual(self.events('DRIFT'), ['crossdock', str(self.munki / 'preflight')])
+        self.assertEqual(self.run_profile(), 0)
+        self.assertEqual((self.folder / 'crossdock').read_bytes(), self.binary)
+        self.assertEqual((self.munki / 'preflight').stat().st_mode & 0o777, 0o755)
+        key = self.folder / 'crossdock.gpg'
+        key.rename(self.root / 'key')
+        key.symlink_to(self.root / 'key')
+        self.assertEqual(self.run_profile(), 2)
+        self.assertTrue(key.is_symlink())
+
+    def test_file_owned_by_a_user_is_not_current(self):
+        self.assertEqual(self.run_profile(), 0)
+        self.obj.root_uid = os.getuid() + 1
+        self.assertFalse(self.obj.root_current(self.folder / 'crossdock', 0o755, self.pin['binary_sha256']))
+
+    def test_munkitools_versions_and_signature(self):
+        self.installed_munki('7.3.0.5000')
+        self.assertEqual(self.run_profile('--no-upgrade'), 0)
+        self.assertFalse(any(call[0] == '/usr/sbin/installer' for call in self.sudo))
+        self.team = 'SOMEONEELSE'
+        self.assertEqual(self.run_profile(), 1)
+        self.assertFalse(any(call[0] == '/usr/sbin/installer' for call in self.sudo))
+        self.team = 'T4SK8ZXCXG'
+        self.assertEqual(self.run_profile(), 0)
+        self.assertEqual(sum(call[0] == '/usr/sbin/installer' for call in self.sudo), 1)
+        self.installed_munki('7.10.0.6000')
+        self.assertEqual(self.run_profile(), 0)
+        self.assertFalse(any(call[0] == '/usr/sbin/installer' for call in self.sudo), 'a newer Munki stays')
+
+    def test_unreachable_enthoo_still_succeeds(self):
+        self.reachable = False
+        self.assertEqual(self.run_profile(), 0)
+        self.assertIn('Munki catalogs', self.events('WAIT'))
+        # Until a check gets through, every run tries one.
+        self.assertEqual(self.run_profile(), 0)
+        self.assertEqual(self.sudo, [[str(self.munki / 'managedsoftwareupdate'), '--checkonly']])
+
+    def test_previews_run_nothing(self):
+        self.pending.write_bytes(plistlib.dumps({}))
+        for flag, status in (('--check', 2), ('--dry-run', 0)):
+            self.assertEqual(self.run_profile(flag), status)
+            self.assertEqual(self.calls, [])
+            self.assertIn(str(self.pending), self.events('DRIFT'))
+        self.assertTrue(self.pending.exists())
+        self.assertFalse(self.folder.exists() or self.prefs.exists() or (self.root / 'home').exists())
+
+    def test_profile_takes_no_workstation_options(self):
+        for flag in ('--with-xcode', '--with-sharing', '--with-power-settings'):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                w.arguments(['--profile', 'games-repo', flag])
 
 
 class BootstrapTests(unittest.TestCase):

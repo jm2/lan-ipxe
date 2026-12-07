@@ -7,6 +7,7 @@
 ./setup-macos-workstation.sh --check
 ./setup-macos-workstation.sh                 # core
 ./setup-macos-workstation.sh --profile full
+./setup-macos-workstation.sh --profile games-repo
 ./setup-macos-workstation.sh --no-upgrade
 ```
 
@@ -19,6 +20,14 @@ The authoritative package/app list is [manifest.json](../files/macos/manifest.js
 Full adds OpenJDK/Maven/Gradle, Ruby, GCC/LLVM/lld, additional development libraries (including Vulkan/MoltenVK tools), Android Studio/SDK/NDK, Ollama, optional GUIs, launchers, and native game/engine releases. No Ollama models, emulator/system images, or supplemental game data are downloaded. No daemon is started merely because its formula was installed.
 
 All Mac App Store/mobile apps are excluded, including Xcode installation. An existing Store app with a selected app identity is kept and left to the App Store; its cask edition is not installed over it (BBEdit, GrandPerspective and Windows App, for example, may already be App Store copies, and an App Store BBEdit license covers only that build). Installed unrelated apps, packages, source checkouts, accounts and browser profiles are preserved.
+
+## game-packages
+
+`--profile games-repo` stands alone and touches nothing from core or full; it needs no Homebrew. It sets up [Munki](https://github.com/munki/munki) for enthoo's game-packages, and installs no games: pick those in Managed Software Center. It succeeds while enthoo is unreachable, and Munki tries again every hour.
+
+Munki doesn't check signatures, and a catalog can carry scripts that Munki runs as root, so nothing on the LAN may be able to change one unnoticed. Munki's preflight ([munki-preflight](../files/macos/munki-preflight), crossdock's own, unchanged but for the pinned fingerprint) fetches the catalogs, manifests and icons before each check, and verifies them with `crossdock verify` against the key this repo carries ([game-packages.asc](../files/keys/game-packages.asc)). Munki reads only those checked copies, through `file://` URLs, and checks each disk image it downloads against them. If a check fails, Munki skips the run.
+
+The pins are in manifest.json's `games_repo`: munkitools (SHA-256 and signing team), crossdock (SHA-256 of the archive and the binary) and the key's fingerprint. The preflight, crossdock and the key are owned by root, outside Homebrew's user-writable prefix, because the preflight runs as root. On a Mac that already used Munki, the switch deletes `InstallInfo.plist`, Munki's list of pending updates, since it came from unchecked catalogs. Another preflight is left alone and reported. `--no-upgrade` keeps an older munkitools.
 
 ## Android
 

@@ -5,11 +5,12 @@ set -eu
 
 usage() {
     cat <<'EOF'
-Usage: setup-macos-workstation.sh [--profile core|full] [--check | --dry-run]
+Usage: setup-macos-workstation.sh [--profile core|full|games-repo] [--check | --dry-run]
        [--no-upgrade] [--with-xcode] [--with-sharing] [--with-power-settings]
 
 Core includes Linux CLI parity, Go, Python/Rust and everyday non-Store apps.
 Full adds large toolchains, stable Android SDK/NDK, optional apps and games.
+Games-repo stands alone: Munki for enthoo's game-packages, and no games.
 No Store installs or supplemental game data downloads. Sharing/power are opt-in.
 Preview modes are offline and read-only. Exit: 0 satisfied/dry-run, 1 error,
 2 drift or required manual work. See docs/macos-workstation.md for details.
@@ -32,6 +33,11 @@ preview_without_python() {
     local root=$1 profile=$2 mode=$3
     echo "Profile: $profile; mode: $mode (offline)"
     echo 'MANUAL: finish Command Line Tools installation, then rerun for detailed state checks.'
+    if [ "$profile" = games-repo ]; then
+        echo 'PLAN: install munkitools and crossdock, and point Munki at game-packages, with its catalogs checked.'
+        [ "$mode" = dry-run ] && return 0
+        return 2
+    fi
     echo 'PLAN: bootstrap native Homebrew and Python; reconcile the selected manifest:'
     cat "$root/files/macos/manifest.json"
     echo 'PLAN: managed shell/editor/desktop settings; optional flags take effect only on apply.'
@@ -50,7 +56,7 @@ main() {
             --profile)
                 [ "$#" -ge 2 ] || { echo 'Missing profile' >&2; return 1; }
                 profile=$2; shift
-                case "$profile" in core|full) ;; *) echo 'Invalid profile' >&2; return 1 ;; esac ;;
+                case "$profile" in core|full|games-repo) ;; *) echo 'Invalid profile' >&2; return 1 ;; esac ;;
             --check|--dry-run)
                 [ "$mode" = apply ] || { echo 'Choose one preview mode' >&2; return 1; }
                 mode=${arg#--} ;;
@@ -86,7 +92,7 @@ main() {
         echo 'Complete the Apple Command Line Tools dialog, then rerun.'
         return 2
     fi
-    if [ "$mode" = apply ] && [ ! -x /opt/homebrew/bin/brew ]; then
+    if [ "$mode" = apply ] && [ "$profile" != games-repo ] && [ ! -x /opt/homebrew/bin/brew ]; then
         [ "$(stat -f '%Su' /dev/console)" = "$(id -un)" ] || {
             echo 'Apply requires the logged-in console user.' >&2; return 1;
         }
