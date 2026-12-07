@@ -592,6 +592,24 @@
     ],
     "games_folder": "Applications/Games"
   },
+  "games_repo": {
+    "repo": "http://192.168.1.11:8080/munki/game-packages",
+    "client_identifier": "game-packages",
+    "fingerprint": "38C92DEA894BB3E48C50D6F0B48EFCBE62AAFAB2",
+    "munkitools": {
+      "version": "7.4.2",
+      "url": "https://github.com/munki/munki/releases/download/v7.4.2/munkitools-7.4.2.5904.pkg",
+      "sha256": "1e37e2fc1b7babe687ac4f5833c875e458876bea611d4baf073e3a288e4e1d22",
+      "team": "T4SK8ZXCXG"
+    },
+    "crossdock": {
+      "version": "0.4.0",
+      "url": "https://github.com/jm2/crossdock/releases/download/v0.4.0/crossdock-v0.4.0-darwin-arm64.tar.gz",
+      "sha256": "35468f75a436375058c7ca8b1a6365d36322f6b3d1da31f01cac0c44d5067c47",
+      "member": "crossdock-v0.4.0-darwin-arm64/crossdock",
+      "binary_sha256": "8e98821b6dc078c55f792df344fa5624af5b5757ffd6ea3658f99c10bcb3115b"
+    }
+  },
   "feed_clis": [
     {
       "name": "Antigravity CLI",

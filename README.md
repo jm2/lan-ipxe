@@ -352,13 +352,15 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   add-ons always land in the same profile, and the two profiles never install the same game.
   It does the same repository setup, source order, 20%-free rule (and `--keep-free`), firewall policy and Games
   folder as games. Windows estimates installed size as download size × 1.25.
-- `--profile games-repo` (Arch, Fedora, Windows): also a profile of its own. It does
+- `--profile games-repo` (all four): also a profile of its own. It does
   only the games profile's setup: the game-packages repository and its pinned key
   (on Arch also `[multilib]` and a `pacman -Syu` so both sync, which `--no-upgrade`
   skips; on Windows GooGet). It installs no
   games and opens no firewall ports, so you can install individual packages
   yourself (`dnf install`, `pacman -S`, `googet install`). Unlike games, it also
   succeeds while enthoo is unreachable; the repository is used once the LAN answers.
+  On macOS, which has no games profile yet, it sets up Munki, and you pick games in
+  Managed Software Center; see [docs/macos-workstation.md](docs/macos-workstation.md#game-packages).
 - `--dry-run` — offline, read-only plan for the selected profile (no sudo, network, or
   writes); exits 0.
 - `--check` — read-only state report (`CURRENT`/`DRIFT`); exits 0 when converged, 2 on

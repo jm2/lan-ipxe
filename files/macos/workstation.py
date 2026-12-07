@@ -428,6 +428,8 @@ class Workstation:
         self.applications = Path(applications or '/Applications')
         self.system_applications = Path('/System/Applications')
         self.command_line_tools = COMMAND_LINE_TOOLS
+        self.system = Path('/')
+        self.root_uid = 0
         self.state = self.home / 'Library/Application Support/lan-ipxe/workstation'
         self.manifest = read_json(PAYLOAD / 'manifest.json')
         self.events = []
@@ -1673,6 +1675,134 @@ class Workstation:
         else:
             self.emit('CURRENT', 'Dock Games folder', str(folder))
 
+    def root_current(self, path, mode, digest):
+        """Whether path is that file, and only root can change it."""
+        try:
+            status = path.lstat()
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(status.st_mode):
+            raise Deferred('Managed file is a symlink; reconcile manually: ' + str(path))
+        return (stat.S_ISREG(status.st_mode) and status.st_uid == self.root_uid and stat.S_IMODE(status.st_mode) == mode
+                and hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+
+    def root_file(self, path, content, mode):
+        """A root-owned file: Munki runs these as root, so no user may change them."""
+        digest = hashlib.sha256(content).hexdigest()
+        if self.root_current(path, mode, digest):
+            self.emit('CURRENT', str(path)); return
+        if self.preview:
+            self.emit('DRIFT', str(path), 'install, owned by root'); return
+        with tempfile.TemporaryDirectory(prefix='macos-root-file-') as temporary:
+            staged = Path(temporary) / path.name
+            staged.write_bytes(content)
+            owner = ['-o', 'root', '-g', 'wheel', '-m']
+            self.command(['/usr/bin/sudo', '/usr/bin/install', '-d'] + owner + ['755', path.parent], mutate=True, capture=False)
+            self.command(['/usr/bin/sudo', '/usr/bin/install'] + owner + [f'{mode:o}', staged, path], mutate=True, capture=False)
+        if not self.root_current(path, mode, digest):
+            raise RuntimeError('Installed file is not the one staged: ' + str(path))
+        self.emit('CHANGED', str(path))
+
+    def munkitools(self):
+        pin = self.manifest['games_repo']['munkitools']
+        msu = self.system / 'usr/local/munki/managedsoftwareupdate'
+        receipt = read_plist(self.system / 'var/db/receipts/com.googlecode.munki.core.plist')
+        installed = str(receipt.get('PackageVersion', '0')) if msu.exists() else ''
+        numbers = [[int(part) for part in re.findall(r'\d+', value)] for value in (installed, pin['version'])]
+        if installed and (numbers[0] >= numbers[1] or self.args.no_upgrade):
+            self.emit('CURRENT', 'munkitools', installed); return True
+        if self.preview:
+            self.emit('DRIFT', 'munkitools', 'install ' + pin['version']); return True
+        with tempfile.TemporaryDirectory(prefix='macos-munki-') as temporary:
+            package = Path(temporary) / 'munkitools.pkg'
+            self.download_verified(pin['url'], pin['sha256'], package)
+            if '(' + pin['team'] + ')' not in self.command(['/usr/sbin/pkgutil', '--check-signature', package]).stdout:
+                raise RuntimeError('munkitools is not signed by team ' + pin['team'])
+            self.command(['/usr/bin/sudo', '/usr/sbin/installer', '-pkg', package, '-target', '/'], mutate=True, capture=False)
+        if not msu.exists():
+            raise RuntimeError('munkitools package postcondition missing')
+        self.emit('CHANGED', 'munkitools', pin['version'])
+        return True
+
+    def catalog_checks(self):
+        """What checks enthoo's catalogs before Munki reads them, which Munki doesn't do itself."""
+        settings = self.manifest['games_repo']
+        preflight = self.system / 'usr/local/munki/preflight'
+        source = (PAYLOAD / 'munki-preflight').read_text()
+        if preflight.exists() and source.splitlines()[3] not in preflight.read_text(errors='replace'):
+            raise Deferred('Munki already has another preflight: ' + str(preflight))
+        unpinned, pinned = ('fingerprint=${CROSSDOCK_FINGERPRINT:-%s}\n' % value for value in ('', settings['fingerprint']))
+        if source.count(unpinned) != 1:
+            raise RuntimeError('munki-preflight has no fingerprint to pin')
+        folder, pin = self.system / 'usr/local/crossdock', settings['crossdock']
+        if self.root_current(folder / 'crossdock', 0o755, pin['binary_sha256']):
+            self.emit('CURRENT', 'crossdock', pin['version'])
+        elif self.preview:
+            self.emit('DRIFT', 'crossdock', 'install ' + pin['version'])
+        else:
+            with tempfile.TemporaryDirectory(prefix='macos-crossdock-') as temporary:
+                archive = Path(temporary) / 'crossdock.tar.gz'
+                self.download_verified(pin['url'], pin['sha256'], archive)
+                with tarfile.open(archive) as bundle:
+                    binary = bundle.extractfile(pin['member']).read()
+            if hashlib.sha256(binary).hexdigest() != pin['binary_sha256']:
+                raise RuntimeError('crossdock binary SHA-256 mismatch')
+            self.root_file(folder / 'crossdock', binary, 0o755)
+        # crossdock verify reads armored keys too, whatever the name.
+        self.root_file(folder / 'crossdock.gpg', (PAYLOAD.parent / 'keys/game-packages.asc').read_bytes(), 0o644)
+        self.root_file(preflight, source.replace(unpinned, pinned).encode(), 0o755)
+        return True
+
+    def munki_preferences(self):
+        settings = self.manifest['games_repo']
+        domain = self.system / 'Library/Preferences/ManagedInstalls'
+        current = read_plist(domain.with_name('ManagedInstalls.plist'))
+        checked = 'file:///usr/local/crossdock/munki/'
+        wanted = {'SoftwareRepoURL': settings['repo'], 'ClientIdentifier': settings['client_identifier'],
+                  'CatalogURL': checked + 'catalogs/', 'ManifestURL': checked + 'manifests/', 'IconURL': checked + 'icons/',
+                  # Nothing is there: crossdock publishes none, and Munki would take them from the server unchecked.
+                  'ClientResourceURL': checked + 'client_resources/'}
+        switching = any(current.get(key) != value for key, value in wanted.items() if value.startswith('file:'))
+        for key, value in wanted.items():
+            # Pending updates from before carry scripts from unchecked catalogs, and Munki
+            # installs them without reading the catalogs again. ClientResourceURL goes last,
+            # so a run that stops before this does it next time.
+            if key == 'ClientResourceURL' and switching:
+                pending = self.system / 'Library/Managed Installs/InstallInfo.plist'
+                if self.preview:
+                    if pending.exists():
+                        self.emit('DRIFT', str(pending), 'remove updates pending from unchecked catalogs')
+                else:
+                    self.command(['/usr/bin/sudo', '/bin/rm', '-f', pending], mutate=True, capture=False)
+            elif current.get(key) == value:
+                self.emit('CURRENT', 'Munki ' + key); continue
+            if self.preview:
+                self.emit('DRIFT', 'Munki ' + key, 'set to ' + value); continue
+            self.command(['/usr/bin/sudo', '/usr/bin/defaults', 'write', domain, key, '-string', value], mutate=True, capture=False)
+            self.emit('CHANGED', 'Munki ' + key, value)
+        return True
+
+    def munki_check(self):
+        """A first check after a change, so Managed Software Center has the list."""
+        catalogs = self.system / 'usr/local/crossdock/munki/catalogs'
+        if self.preview or (catalogs.is_dir() and not any(event['status'] == 'CHANGED' for event in self.events)):
+            return True
+        # Its exit status says whether there are updates too, so go by the result.
+        self.command(['/usr/bin/sudo', self.system / 'usr/local/munki/managedsoftwareupdate', '--checkonly'],
+                     mutate=True, capture=False, check=False)
+        if catalogs.is_dir():
+            self.emit('CURRENT', 'Munki catalogs', 'checked against their signature')
+        else:
+            self.emit('WAIT', 'Munki catalogs', 'none checked yet; Munki tries again every hour')
+        return True
+
+    def games_repo(self):
+        for label, step in (('munkitools', self.munkitools), ('Catalog checks', self.catalog_checks),
+                            ('Munki settings', self.munki_preferences), ('Munki check', self.munki_check)):
+            # Munki must not be pointed at copies that nothing puts there.
+            if not self.attempt(label, step):
+                break
+
     def selected_apps(self):
         return [app for app in self.manifest['apps'] if app['profile'] == 'core' or self.args.profile == 'full']
 
@@ -1697,6 +1827,10 @@ class Workstation:
 
     def run(self):
         print('macOS workstation: ' + self.args.profile + (' (offline preview)' if self.preview else ' (apply)'))
+        if self.args.profile == 'games-repo':
+            self.open_log()
+            self.games_repo()
+            return self.finish()
         result = self.command(['/usr/bin/xcode-select', '-p'], check=False)
         selected = result.stdout if result.returncode == 0 else ''
         problem = developer_tools_problem(selected, self.command_line_tools)
@@ -1711,12 +1845,7 @@ class Workstation:
             minimum = 40 if self.args.profile == 'full' else 15
             if free < minimum:
                 raise Deferred(f'Need at least {minimum} GiB free for this profile; found {free}')
-            self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
-            os.chmod(self.state, 0o700)
-            log_dir = self.state / 'logs'
-            log_dir.mkdir(exist_ok=True, mode=0o700)
-            self.live_log = log_dir / (self.run_id + '.jsonl')
-            self.live_log.touch(mode=0o600, exist_ok=False)
+        self.open_log()
         self.attempt('Homebrew preparation', self.prepare_brew)
         names = self.manifest['formulae']['core'] + (self.manifest['formulae']['full'] if self.args.profile == 'full' else [])
         for name in names:
@@ -1752,6 +1881,19 @@ class Workstation:
                 self.attempt(label, method)
         for exception in self.manifest['exceptions']:
             self.emit('EXCLUDED', exception['name'], exception['reason'])
+        return self.finish()
+
+    def open_log(self):
+        if self.preview:
+            return
+        self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(self.state, 0o700)
+        log_dir = self.state / 'logs'
+        log_dir.mkdir(exist_ok=True, mode=0o700)
+        self.live_log = log_dir / (self.run_id + '.jsonl')
+        self.live_log.touch(mode=0o600, exist_ok=False)
+
+    def finish(self):
         if not self.preview:
             if json.dumps(self.receipts, sort_keys=True) != self.original_receipts:
                 self.file(self.state / 'receipts.json', json.dumps(self.receipts, indent=2) + '\n', 0o600)
@@ -1770,13 +1912,16 @@ class Workstation:
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', choices=['core', 'full'], default='core')
+    parser.add_argument('--profile', choices=['core', 'full', 'games-repo'], default='core')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--dry-run', action='store_true')
     for flag in ('no-upgrade', 'with-xcode', 'with-sharing', 'with-power-settings'):
         parser.add_argument('--' + flag, action='store_true')
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.profile == 'games-repo' and (args.with_xcode or args.with_sharing or args.with_power_settings):
+        parser.error('games-repo is a profile of its own; the --with options go with core or full')
+    return args
 
 
 def main(argv=None):
