@@ -883,11 +883,21 @@ class ConfigurationTests(unittest.TestCase):
         swk = bundle / 'Contents/MacOS/swk'
         swk.write_text('#!/bin/sh\n'); swk.chmod(0o755)
         self.obj.apps = self.obj.scan_apps()
+        # Only this test's directories are searched: a real swk on the
+        # runner's PATH must not count as another owner.
+        self.obj.env['PATH'] = os.pathsep.join([str(self.obj.prefix / 'bin'), str(self.home / '.local/bin')])
         # --no-upgrade keeps an unverified copy, so its command is not linked.
         self.obj.attempt('Switchworks', self.obj.application, app)
         self.assertEqual(self.obj.events[-1]['status'], 'MANUAL')
         self.assertFalse((self.home / '.local/bin/swk').exists())
         self.obj.receipts['apps'] = {app['id']: {'path': str(bundle)}}
+        # Another swk on PATH is left to its owner.
+        other = self.obj.prefix / 'bin/swk'
+        other.parent.mkdir(parents=True); other.write_text('#!/bin/sh\n'); other.chmod(0o755)
+        self.obj.attempt('Switchworks', self.obj.application, app)
+        self.assertEqual(self.obj.events[-1]['status'], 'MANUAL')
+        self.assertFalse((self.home / '.local/bin/swk').exists())
+        other.unlink()
         self.obj.application(app)
         self.assertEqual(os.readlink(self.home / '.local/bin/swk'), str(swk))
 
