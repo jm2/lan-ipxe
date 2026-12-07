@@ -1759,16 +1759,20 @@ class Workstation:
         current = read_plist(domain.with_name('ManagedInstalls.plist'))
         checked = 'file:///usr/local/crossdock/munki/'
         wanted = {'SoftwareRepoURL': settings['repo'], 'ClientIdentifier': settings['client_identifier'],
+                  # Disk images come over plain HTTP, so each must match its hash in the checked catalog.
+                  'PackageVerificationMode': 'hash_strict',
                   'CatalogURL': checked + 'catalogs/', 'ManifestURL': checked + 'manifests/', 'IconURL': checked + 'icons/',
                   # Nothing is there: crossdock publishes none, and Munki would take them from the server unchecked.
                   'ClientResourceURL': checked + 'client_resources/'}
         switching = any(current.get(key) != value for key, value in wanted.items() if value.startswith('file:'))
+        pending = self.system / str(current.get('ManagedInstallDir') or '/Library/Managed Installs').lstrip('/') / 'InstallInfo.plist'
+        if switching and 'ClientResourceURL' in current and not self.preview:
+            self.command(['/usr/bin/sudo', '/usr/bin/defaults', 'delete', domain, 'ClientResourceURL'], mutate=True, capture=False)
         for key, value in wanted.items():
             # Pending updates from before carry scripts from unchecked catalogs, and Munki
-            # installs them without reading the catalogs again. ClientResourceURL goes last,
-            # so a run that stops before this does it next time.
+            # installs them without reading the catalogs again. ClientResourceURL is missing
+            # until they're gone, so a run that stops before this does it next time.
             if key == 'ClientResourceURL' and switching:
-                pending = self.system / 'Library/Managed Installs/InstallInfo.plist'
                 if self.preview:
                     if pending.exists():
                         self.emit('DRIFT', str(pending), 'remove updates pending from unchecked catalogs')

@@ -1457,6 +1457,10 @@ class GamesRepoTests(unittest.TestCase):
             elif tool == '/usr/bin/install':
                 Path(rest[-1]).write_bytes(Path(rest[-2]).read_bytes())
                 Path(rest[-1]).chmod(int(rest[rest.index('-m') + 1], 8))
+            elif tool == '/usr/bin/defaults' and rest[0] == 'delete':
+                values = self.preferences()
+                del values[rest[2]]
+                self.prefs.write_bytes(plistlib.dumps(values))
             elif tool == '/usr/bin/defaults':
                 domain, key, kind, value = rest[1:]
                 self.assertEqual((domain + '.plist', kind), (str(self.prefs), '-string'))
@@ -1557,6 +1561,28 @@ class GamesRepoTests(unittest.TestCase):
         self.pending.write_bytes(plistlib.dumps({}))
         self.assertEqual(self.run_profile(), 0)
         self.assertTrue(self.pending.exists())
+        # Unless a URL is changed back, even with a run that stops before the removal.
+        for failure, status in (('/bin/rm', 1), (None, 0)):
+            if failure:
+                self.prefs.write_bytes(plistlib.dumps({**self.preferences(), 'CatalogURL': 'http://elsewhere/catalogs/'}))
+            self.failing = failure
+            self.assertEqual(self.run_profile(), status)
+            self.assertEqual(self.pending.exists(), bool(failure))
+        self.assertTrue(self.preferences()['CatalogURL'].startswith('file:'))
+
+    def test_munkis_own_folder_and_hash_checks(self):
+        self.installed_munki()
+        moved = self.system / 'Users/Shared/Munki/InstallInfo.plist'
+        moved.parent.mkdir(parents=True)
+        for path in (moved, self.pending):
+            path.write_bytes(plistlib.dumps({}))
+        self.prefs.write_bytes(plistlib.dumps({'ManagedInstallDir': '/Users/Shared/Munki', 'PackageVerificationMode': 'none'}))
+        self.assertEqual(self.run_profile('--check'), 2)
+        self.assertIn(str(moved), self.events('DRIFT'))
+        self.assertEqual(self.run_profile(), 0)
+        self.assertFalse(moved.exists())
+        self.assertTrue(self.pending.exists(), 'not the folder this Munki uses')
+        self.assertEqual(self.preferences()['PackageVerificationMode'], 'hash_strict')
 
     def test_munki_keeps_its_settings_until_its_checks_are_in_place(self):
         self.installed_munki()
