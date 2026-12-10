@@ -72,7 +72,7 @@ as presence-only or -NoUpgrade is given.
      Google.AntigravityCLI) are uninstalled once the native command runs.
   5. Rust through rustup only: a stable default toolchain (only when none is
      configured) with rustfmt, clippy and rust-analyzer.
-  6. GooGet from jm2/googet's v3.5.0-rc2 GitHub release (the portable zip
+  6. GooGet from google/googet's v3.5.0 GitHub release (the portable zip
      for this architecture, SHA-256 pinned in this script), installed to
      %ProgramData%\GooGet the way googet's own install.ps1 does (GooGetRoot,
      machine PATH, ACLs), except that the root is created already locked and
@@ -357,18 +357,19 @@ $VentoyMarkerName = '.lan-ipxe-release'
 # Git Bash rc files OpenCode's own install script appends its PATH line to.
 $OpenCodeRcFiles = @('.bashrc', '.bash_profile', '.profile')
 
-# GooGet: jm2/googet's GitHub release (the fork's 3.5.0 line carries googet
-# install with Provides, google/googet PRs #227 and #228). The portable zip
-# for this machine's architecture is downloaded and checked against the
-# SHA-256 pinned here (the release's SHA256SUMS), then googet.exe and its
-# licence notices are copied into the GooGet root. To move to another
-# release, update the tag, version and both hashes together.
-$GooGetReleaseRepo = 'jm2/googet'
-$GooGetReleaseTag = 'v3.5.0-rc2'
-$GooGetReleaseVersion = '3.5.0-rc2@0'
+# GooGet: google/googet's GitHub release (3.5.0 is the first upstream
+# release whose googet install honours Provides, PRs #227 and #228, which
+# the jm2/googet v3.5.0-rc2 build carried before). The portable zip for this
+# machine's architecture is downloaded and checked against the SHA-256 pinned
+# here (the release's SHA256SUMS, matching GitHub's asset digests), then
+# googet.exe and its licence notices are copied into the GooGet root. To move
+# to another release, update the tag, version and both hashes together.
+$GooGetReleaseRepo = 'google/googet'
+$GooGetReleaseTag = 'v3.5.0'
+$GooGetReleaseVersion = '3.5.0@0'
 $GooGetReleaseZips = @{
-    AMD64 = @{ Name = 'googet-3.5.0-rc2-windows-x64.zip'; Sha256 = 'b6b226550c95448d7dcf85e889f487c8ea5f7395c3bbe1ad1993635eac74c091' }
-    ARM64 = @{ Name = 'googet-3.5.0-rc2-windows-arm64.zip'; Sha256 = '33073ca03254a5f4218de14b79ce3a1539ac7d90d7d58de56ac654fd55610c39' }
+    AMD64 = @{ Name = 'googet-3.5.0-windows-x64.zip'; Sha256 = 'f3598c19fa9bbd4c5226355bb311e1d70f4ca24fe074311e078b32db0d4a0be5' }
+    ARM64 = @{ Name = 'googet-3.5.0-windows-arm64.zip'; Sha256 = '58b9e1de35f3544c2a2f4a0eb0b231cf03127fecc53cde3ecf439e0f679a1884' }
 }
 $GooGetMarkerName = '.lan-ipxe-build'
 # crossdock on enthoo serves game-packages' GooGet repo over plain HTTP on
@@ -2201,7 +2202,7 @@ function Invoke-VentoyStep {
     }
 }
 
-#--- GooGet (jm2/googet GitHub release) -------------------------------------
+#--- GooGet (google/googet GitHub release) ----------------------------------
 function Get-GooGetRoot {
     if ([string]::IsNullOrWhiteSpace($env:ProgramData)) { return $null }
     return Join-Path $env:ProgramData 'GooGet'
