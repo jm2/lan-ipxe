@@ -513,7 +513,17 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   OwnTone from its latest release tarball, built unprivileged into an RPM with
   `files/rpm/owntone.spec`. Navidrome and OwnTone downloads are checked against the
   SHA-256 digests GitHub publishes, and both are skipped when the installed version is
-  already current, and their services are enabled. Full also adds Lutris, Steam with its
+  already current, and their services are enabled. Both index `~/music` (a missing
+  one becomes a link to the XDG music directory; an existing one is left alone):
+  only the managed keys of their packaged configs are rewritten in place, OwnTone's
+  library `name` (`"%h"`, the bare hostname) and `directories`, and Navidrome's
+  `MusicFolder`, keeping each file's comments, other settings, owner and SELinux
+  label. Fedora creates home directories 0700, so the `owntone` and `navidrome`
+  users get search-only ACL access to `$HOME` when they cannot already pass
+  through, and the run warns if either still cannot read the library. A drop-in
+  raises OwnTone's upstream `MemoryMax=256M` (sized for a Raspberry Pi, and filled
+  by page cache when a library of ~12,000 files is indexed) to 1G. A server whose
+  configuration changed is restarted only if it is running. Full also adds Lutris, Steam with its
   i686 libraries (x86_64), the io.jor.* game Flatpaks, and desktop media apps.
   Full on x86_64 also adds the LAN's `game-packages` repo (crossdock on enthoo) with
   `repo_gpgcheck=1` against the vendored, fingerprint-pinned key and
@@ -559,7 +569,8 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   SSH (firewalld puts each packet in exactly one zone, so LAN peers never fall
   through to the default zone) plus the LAN services — Cockpit, GNOME Remote
   Desktop, mDNS/printer discovery, iperf3, and the hand-run LanCache (HTTP/HTTPS/DNS),
-  NFS (with mountd/rpcbind) and Samba in every profile; Navidrome, OwnTone, Plex
+  NFS (with mountd/rpcbind) and Samba in every profile; Navidrome, OwnTone (library
+  and web UI 3689, the web UI's live-update websocket 3688, MPD 6600), Plex
   (with its DLNA/GDM ports), Transmission's RPC/peer ports and Steam in-home
   streaming in full. Arch opens the media servers, Transmission and iperf3 in
   every profile because its hosts run them outside the script. Each networked game

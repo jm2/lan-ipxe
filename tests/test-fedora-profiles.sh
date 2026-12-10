@@ -552,6 +552,94 @@ test_ensure_started_unit() (
     || fail 'a changed active unit was not restarted'
 )
 
+test_media_renders() (
+  set --
+  # shellcheck disable=SC1090
+  source <(sed '/^#--- Preflight/,$d' "${SCRIPT}")
+  local dir=${TEST_ROOT}/media out music=/home/user/music
+  mkdir -p "${dir}"
+  # Stock layout: active name and directories, a commented password between.
+  printf '%s\n' 'general {' '	uid = "owntone"' '}' '' 'library {' \
+    '	# Name of the library (%h: hostname).' '	name = "My Music on %h"' \
+    '	port = 3689' '#	password = ""' '	directories = { "/srv/music" }' \
+    '#	follow_symlinks = true' '}' '' 'audio {' '	nickname = "Computer"' '}' \
+    >"${dir}/stock.conf"
+  out=$(render_owntone_config "${dir}/stock.conf" "${music}") \
+    || fail 'render_owntone_config rejected the stock layout'
+  [[ ${out} == "$(sed -e 's|"My Music on %h"|"%h"|' \
+      -e "s|{ \"/srv/music\" }|{ \"${music}\" }|" "${dir}/stock.conf")" ]] \
+    || fail "OwnTone render changed more than the library name and directories:"$'\n'"${out}"
+  printf '%s\n' "${out}" >"${dir}/rendered.conf"
+  [[ $(render_owntone_config "${dir}/rendered.conf" "${music}") == "${out}" ]] \
+    || fail 'OwnTone render is not idempotent'
+  # Commented-out settings get active lines at the end of the library block;
+  # the audio block's nickname and a multi-line list are handled.
+  printf '%s\n' 'library {' '#	name = "x"' '	directories = { "/a",' \
+    '			"/b" }' '	port = 3689' '}' 'audio {' '	name = "keep"' '}' \
+    >"${dir}/variant.conf"
+  out=$(render_owntone_config "${dir}/variant.conf" "${music}")
+  [[ ${out} == "$(printf '%s\n' 'library {' '#	name = "x"' \
+      "	directories = { \"${music}\" }" '	port = 3689' '	name = "%h"' '}' \
+      'audio {' '	name = "keep"' '}')" ]] \
+    || fail "OwnTone render mishandled commented, multi-line or out-of-block keys:"$'\n'"${out}"
+  printf 'general {\n}\n' >"${dir}/nolib.conf"
+  ! render_owntone_config "${dir}/nolib.conf" "${music}" >/dev/null \
+    || fail 'OwnTone render accepted a file without a library block'
+  ! render_owntone_config "${dir}/stock.conf" '/home/a"b' >/dev/null \
+    || fail 'OwnTone render accepted an unquotable path'
+  ! render_owntone_config "${dir}/stock.conf" 'music' >/dev/null \
+    || fail 'OwnTone render accepted a relative path'
+
+  printf '%s\n' 'DataFolder = "/var/lib/navidrome"' 'MusicFolder = "/opt/navidrome/music"' \
+    >"${dir}/nd.toml"
+  out=$(render_navidrome_config "${dir}/nd.toml" "${music}")
+  [[ ${out} == "$(printf '%s\n' 'DataFolder = "/var/lib/navidrome"' "MusicFolder = \"${music}\"")" ]] \
+    || fail "Navidrome render did not replace MusicFolder:"$'\n'"${out}"
+  printf '%s\n' "${out}" >"${dir}/nd-rendered.toml"
+  [[ $(render_navidrome_config "${dir}/nd-rendered.toml" "${music}") == "${out}" ]] \
+    || fail 'Navidrome render is not idempotent'
+  printf '%s\n' 'musicfolder = "/old"' '[Scanner]' 'MusicFolder = "/table"' >"${dir}/nd-case.toml"
+  [[ $(render_navidrome_config "${dir}/nd-case.toml" "${music}") \
+      == "$(printf '%s\n' "MusicFolder = \"${music}\"" '[Scanner]' 'MusicFolder = "/table"')" ]] \
+    || fail 'Navidrome render mishandled a lower-case key or touched a table key'
+  printf '%s\n' 'DataFolder = "/d"' '[Scanner]' 'Schedule = "@every 1h"' >"${dir}/nd-missing.toml"
+  [[ $(render_navidrome_config "${dir}/nd-missing.toml" "${music}") \
+      == "$(printf '%s\n' 'DataFolder = "/d"' "MusicFolder = \"${music}\"" '[Scanner]' 'Schedule = "@every 1h"')" ]] \
+    || fail 'Navidrome render did not add a missing MusicFolder before the first table'
+)
+
+test_media_access() (
+  set --
+  # shellcheck disable=SC1090
+  source <(sed '/^#--- Preflight/,$d' "${SCRIPT}")
+  local calls=${TEST_ROOT}/media-calls home_traversable=1
+  HOME=${TEST_ROOT}/media-home
+  MEDIA_MUSIC_DIR=${HOME}/music
+  mkdir -p "${HOME}"
+  : >"${calls}"
+  getent() { [[ $2 == owntone ]]; }
+  xdg-user-dir() { printf '%s\n' "${HOME}/Music"; }
+  sudo() {
+    printf '%s\n' "$*" >>"${calls}"
+    case "$*" in
+      "-u owntone test -x ${HOME}") return "${home_traversable}" ;;
+      setfacl*) home_traversable=0; return 0 ;;
+    esac
+    return 0
+  }
+  ensure_media_music_dir >/dev/null
+  [[ -L ${MEDIA_MUSIC_DIR} && $(readlink -- "${MEDIA_MUSIC_DIR}") == "${HOME}/Music" \
+     && -d ${HOME}/Music ]] || fail 'a missing music directory was not linked to the XDG one'
+  ensure_media_music_dir >/dev/null
+  ensure_media_access >/dev/null
+  grep -Fxq "setfacl -m u:owntone:x -- ${HOME}" "${calls}" \
+    || fail 'a service user that cannot pass through HOME got no ACL'
+  ! grep -q navidrome "${calls}" || fail 'an absent service user was touched'
+  : >"${calls}"
+  ensure_media_access >/dev/null
+  ! grep -q setfacl "${calls}" || fail 'the HOME ACL was granted again'
+)
+
 test_wazuh_manager_gating() (
   set --
   # shellcheck disable=SC1090
@@ -708,5 +796,9 @@ test_clamav_db_bootstrap
 printf 'PASS Fedora ClamAV database bootstrap (lock handling, restorecon, one-time)\n'
 test_ensure_started_unit
 printf 'PASS Fedora start-now/restart-on-change unit reconciliation\n'
+test_media_renders
+printf 'PASS Fedora OwnTone/Navidrome config renders (managed keys only, idempotent)\n'
+test_media_access
+printf 'PASS Fedora media library link and service-user HOME ACL (only when missing)\n'
 test_wazuh_manager_gating
 printf 'PASS Fedora manager-gated Wazuh configuration and enablement\n'

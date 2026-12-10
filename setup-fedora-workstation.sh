@@ -73,8 +73,10 @@
 #   8. dotfiles (~/.bashrc, ~/.vimrc) and system config
 #      from files/: /etc/locale.conf, the inotify sysctl limit, the Arch-style
 #      prompt as /etc/profile.d/01-arch-prompt.sh
-#   9. the service set, graphical.target as default, Cockpit, and automatic
-#      DNF updates with the controller's apply-updates/reboot-when-needed policy
+#   9. the service set, graphical.target as default, the full profile's
+#      OwnTone/Navidrome library (~/music) and OwnTone memory limit, Cockpit,
+#      and automatic DNF updates with the controller's
+#      apply-updates/reboot-when-needed policy
 #  10. ClamAV: freshclam daemon + one-time DB bootstrap, clamd@scan with a
 #      real LocalSocket, notify-only on-access scanning of the invoking
 #      user's ~/Downloads, and a mount-table watcher that read-only-scans each
@@ -216,6 +218,12 @@ ZED_RELEASE_API=https://api.github.com/repos/zed-industries/zed/releases/latest
 NAVIDROME_RELEASE_API=https://api.github.com/repos/navidrome/navidrome/releases/latest
 OWNTONE_RELEASE_API=https://api.github.com/repos/owntone/owntone-server/releases/latest
 OWNTONE_SPEC=${FILES}/rpm/owntone.spec
+# The full profile points OwnTone and Navidrome at one library (see
+# configure_media_servers); both run as their own users.
+MEDIA_MUSIC_DIR=${HOME}/music
+MEDIA_SERVICE_USERS=(owntone navidrome)
+OWNTONE_CONF=/etc/owntone.conf
+NAVIDROME_CONF=/etc/navidrome/navidrome.toml
 SPEEDTEST_VERSION=1.2.0
 SPEEDTEST_ARCHIVE_SHA256_X86_64=5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7
 SPEEDTEST_BINARY_SHA256_X86_64=31f1124c5ab8acdae6b9fe1741e704df420f9f2e7d429679fabe62075453c051
@@ -2092,6 +2100,211 @@ install_owntone() {
   note "OwnTone ${RESOLVED_VERSION}: built and installed from verified release"
 }
 
+#--- Media server configuration (full profile) ------------------------------
+# OwnTone's and Navidrome's config files are their packages'
+# %config(noreplace) files. Only the managed keys are rewritten, in place:
+# upstream comments and every other setting stay, and an upgrade keeps the
+# edited file. Apply installs these exact renderings; --check compares
+# against them.
+
+# render_owntone_config <conf> <music-dir>: print <conf> with the library
+# block's name set to "%h" (the bare hostname rather than "My Music on %h")
+# and its indexed directories set to <music-dir> alone. An active setting is
+# replaced where it stands (a list continued over several lines included); a
+# missing or commented-out one is added at the end of the block. Fails when
+# <conf> has no library block or <music-dir> cannot be quoted for libconfuse.
+render_owntone_config() {
+  local conf=$1 music_dir=$2
+  [[ ${music_dir} == /* && ${music_dir} != *[\"\\]* ]] || return 1
+  OWNTONE_MUSIC_DIR=${music_dir} awk '
+    BEGIN {
+      name = "\tname = \"%h\""
+      dirs = "\tdirectories = { \"" ENVIRON["OWNTONE_MUSIC_DIR"] "\" }"
+    }
+    !in_lib && /^library[ \t]*\{/ { in_lib = 1; found = 1; print; next }
+    in_lib && skip { if (index($0, "}")) skip = 0; next }
+    in_lib && /^\}/ {
+      if (!have_name) print name
+      if (!have_dirs) print dirs
+      in_lib = 0
+      print
+      next
+    }
+    in_lib && /^[ \t]*name[ \t]*=/ { print name; have_name = 1; next }
+    in_lib && /^[ \t]*directories[ \t]*=/ {
+      print dirs
+      have_dirs = 1
+      if (!index($0, "}")) skip = 1
+      next
+    }
+    { print }
+    END { exit !found }
+  ' "${conf}"
+}
+
+# render_navidrome_config <conf> <music-dir>: print <conf> with its top-level
+# MusicFolder set to <music-dir>. Navidrome reads keys case-insensitively, so
+# any spelling is replaced; a missing key is added before the first table
+# (or at the end), and keys inside tables are left alone.
+render_navidrome_config() {
+  local conf=$1 music_dir=$2
+  [[ ${music_dir} == /* && ${music_dir} != *[\"\\]* ]] || return 1
+  NAVIDROME_MUSIC_DIR=${music_dir} awk '
+    BEGIN { line = "MusicFolder = \"" ENVIRON["NAVIDROME_MUSIC_DIR"] "\"" }
+    /^[ \t]*\[/ {
+      if (!done) print line
+      done = 1
+      in_table = 1
+      print
+      next
+    }
+    !in_table && tolower($0) ~ /^[ \t]*musicfolder[ \t]*=/ {
+      if (!done) print line
+      done = 1
+      next
+    }
+    { print }
+    END { if (!done) print line }
+  ' "${conf}"
+}
+
+# rewrite_config_file <rendered> <dst>: give an existing package-owned file
+# the rendered content through sudo. cp onto an existing file rewrites it in
+# place, so the owner, mode and SELinux label the package set are kept
+# (Navidrome's config belongs to navidrome:navidrome). REWRITE_CHANGED is 1
+# when the content changed.
+REWRITE_CHANGED=0
+rewrite_config_file() {
+  local rendered=$1 dst=$2
+  REWRITE_CHANGED=0
+  [[ -f ${dst} ]] || die "${dst} is missing; reinstall the package that owns it"
+  if cmp -s -- "${rendered}" "${dst}"; then
+    note "${dst}: up to date"
+    return 0
+  fi
+  sudo cp -- "${rendered}" "${dst}" || die "failed to update ${dst}"
+  REWRITE_CHANGED=1
+  note "${dst}: updated"
+}
+
+# ensure_media_music_dir: a missing MEDIA_MUSIC_DIR becomes a link to the XDG
+# music directory (created when absent). An existing directory or link is the
+# user's and is left alone; one that does not resolve to a directory (a share
+# that is not mounted yet, say) only warns.
+ensure_media_music_dir() {
+  local target
+  if [[ -d ${MEDIA_MUSIC_DIR} ]]; then
+    note "${MEDIA_MUSIC_DIR}: present"
+    return 0
+  fi
+  if [[ -e ${MEDIA_MUSIC_DIR} || -L ${MEDIA_MUSIC_DIR} ]]; then
+    warn "${MEDIA_MUSIC_DIR} is not a directory (or a link to one); OwnTone and Navidrome will find no music there"
+    return 0
+  fi
+  target=$(xdg-user-dir MUSIC 2>/dev/null) || target=
+  # xdg-user-dir prints HOME itself for a directory that is not configured.
+  [[ -n ${target} && ${target%/} != "${HOME}" ]] || target=${HOME}/Music
+  if [[ ! -d ${target} ]]; then
+    install -d -m 0755 -- "${target}" || die "could not create ${target}"
+  fi
+  ln -s -- "${target}" "${MEDIA_MUSIC_DIR}" || die "could not link ${MEDIA_MUSIC_DIR} to ${target}"
+  note "${MEDIA_MUSIC_DIR} -> ${target}: linked"
+}
+
+# ensure_media_access: Fedora creates home directories 0700, which the media
+# servers' own users cannot pass through. Grant each installed one search
+# (x, not read) permission on HOME by ACL only when it lacks it, so it can
+# reach MEDIA_MUSIC_DIR without listing HOME, then confirm it can read the
+# library itself.
+ensure_media_access() {
+  local user
+  for user in "${MEDIA_SERVICE_USERS[@]}"; do
+    getent passwd "${user}" >/dev/null || continue
+    if sudo -u "${user}" test -x "${HOME}"; then
+      note "${HOME}: ${user} can pass through"
+    else
+      sudo setfacl -m "u:${user}:x" -- "${HOME}" \
+        || die "could not grant ${user} search permission on ${HOME}"
+      note "${HOME}: search permission granted to ${user} (ACL)"
+    fi
+    if sudo -u "${user}" test -r "${MEDIA_MUSIC_DIR}/" \
+        && sudo -u "${user}" test -x "${MEDIA_MUSIC_DIR}/"; then
+      note "${MEDIA_MUSIC_DIR}: readable by ${user}"
+    else
+      warn "${user} cannot read ${MEDIA_MUSIC_DIR} ($(readlink -f -- "${MEDIA_MUSIC_DIR}")); check that directory's permissions"
+    fi
+  done
+}
+
+# configure_media_servers: the full profile's OwnTone and Navidrome setup.
+# Both index MEDIA_MUSIC_DIR; OwnTone also gets its library name and a memory
+# limit sized for a desktop. A server is restarted only when it is running
+# and its configuration changed; a stopped one picks the change up at boot.
+configure_media_servers() {
+  local owntone_changed=0 navidrome_changed=0
+  ensure_media_music_dir
+  ensure_media_access
+  put_file -s "${FILES}/etc/systemd/system/owntone.service.d/50-fedora-workstation.conf" /etc/systemd/system/owntone.service.d/50-fedora-workstation.conf
+  if (( PUT_FILE_CHANGED )); then
+    sudo systemctl daemon-reload
+    owntone_changed=1
+  fi
+  render_owntone_config "${OWNTONE_CONF}" "${MEDIA_MUSIC_DIR}" >"${WORK_DIR}/owntone.conf" \
+    || die "could not render ${OWNTONE_CONF} (no library block, or an unquotable ${MEDIA_MUSIC_DIR})"
+  rewrite_config_file "${WORK_DIR}/owntone.conf" "${OWNTONE_CONF}"
+  (( ! REWRITE_CHANGED )) || owntone_changed=1
+  render_navidrome_config "${NAVIDROME_CONF}" "${MEDIA_MUSIC_DIR}" >"${WORK_DIR}/navidrome.toml" \
+    || die "could not render ${NAVIDROME_CONF} (unquotable ${MEDIA_MUSIC_DIR}?)"
+  rewrite_config_file "${WORK_DIR}/navidrome.toml" "${NAVIDROME_CONF}"
+  (( ! REWRITE_CHANGED )) || navidrome_changed=1
+  if (( owntone_changed )); then
+    sudo systemctl try-restart owntone.service || die "could not restart owntone.service"
+  fi
+  if (( navidrome_changed )); then
+    sudo systemctl try-restart navidrome.service || die "could not restart navidrome.service"
+  fi
+}
+
+# check_media_state: read-only mirror of configure_media_servers. The memory
+# drop-in is a managed file and is compared with the others.
+check_media_state() {
+  local conf user
+  if [[ ! -f ${OWNTONE_CONF} ]]; then
+    check_report DRIFT "file ${OWNTONE_CONF}: missing (OwnTone not installed)"
+  elif cmp -s <(render_owntone_config "${OWNTONE_CONF}" "${MEDIA_MUSIC_DIR}") "${OWNTONE_CONF}"; then
+    check_report CURRENT "file ${OWNTONE_CONF} (library name and ${MEDIA_MUSIC_DIR})"
+  else
+    check_report DRIFT "file ${OWNTONE_CONF} (library name and ${MEDIA_MUSIC_DIR})"
+  fi
+  conf=${NAVIDROME_CONF}
+  if [[ ! -f ${conf} ]]; then
+    check_report DRIFT "file ${conf}: missing (Navidrome not installed)"
+  elif cmp -s <(render_navidrome_config "${conf}" "${MEDIA_MUSIC_DIR}") "${conf}"; then
+    check_report CURRENT "file ${conf} (MusicFolder ${MEDIA_MUSIC_DIR})"
+  else
+    check_report DRIFT "file ${conf} (MusicFolder ${MEDIA_MUSIC_DIR})"
+  fi
+  if [[ -d ${MEDIA_MUSIC_DIR} ]]; then
+    check_report CURRENT "media library ${MEDIA_MUSIC_DIR}"
+  else
+    check_report DRIFT "media library ${MEDIA_MUSIC_DIR}: missing or not a directory"
+  fi
+  # Testing as the service users needs sudo; ask it non-interactively.
+  if ! sudo -n true 2>/dev/null; then
+    check_report NOTE "media library access: unverified (needs sudo; run sudo -v first)"
+    return 0
+  fi
+  for user in "${MEDIA_SERVICE_USERS[@]}"; do
+    getent passwd "${user}" >/dev/null || continue
+    if sudo -n -u "${user}" test -r "${MEDIA_MUSIC_DIR}/" \
+        && sudo -n -u "${user}" test -x "${MEDIA_MUSIC_DIR}/"; then
+      check_report CURRENT "media library readable by ${user}"
+    else
+      check_report DRIFT "media library ${MEDIA_MUSIC_DIR}: not readable by ${user}"
+    fi
+  done
+}
+
 reconcile_zed_entrypoints() {
   local install_dir=$1 command_link=$2 desktop_dest=$3
   local desktop_source=${WORK_DIR}/dev.zed.Zed.desktop
@@ -3596,6 +3809,7 @@ select_profile() {
     MANAGED_FILES+=(
       "etc/yum.repos.d/game-packages.repo|/etc/yum.repos.d/game-packages.repo"
       "keys/game-packages.asc|${GAME_PACKAGES_KEY_FILE}"
+      "etc/systemd/system/owntone.service.d/50-fedora-workstation.conf|/etc/systemd/system/owntone.service.d/50-fedora-workstation.conf"
     )
     # Media servers join the LAN zone with the profile that installs them;
     # transmission-daemon's RPC/peer ports are full-profile only as well.
@@ -3673,6 +3887,9 @@ print_plan() {
   printf 'PLAN: merge required extensions into a saved user enabled-extensions list;\n'
   printf '      reset a saved wallpaper equal to the distro default\n'
   if [[ ${PROFILE} == full ]]; then
+    printf 'PLAN: OwnTone + Navidrome index %s (a missing one links to the XDG music directory);\n' "${MEDIA_MUSIC_DIR}"
+    printf '      OwnTone library name "%%h", MemoryMax=1G drop-in; %s gain ACL search permission on HOME when they lack it\n' \
+      "${MEDIA_SERVICE_USERS[*]}"
     printf 'PLAN: GNOME app-grid Games folder (every launcher in the Game category) -> %s;\n' "${GAMES_FOLDER_KEYFILE}"
     printf '      dconf update; add it to a saved user folder list and drop retired game launchers from a saved dock\n'
   fi
@@ -3899,6 +4116,7 @@ check_state() {
     else
       check_report DRIFT "file ${GAMES_FOLDER_KEYFILE} (rendered)"
     fi
+    check_media_state
   fi
   if [[ -n $(ding_installed_version) ]]; then
     check_report CURRENT "extension ${DING_UUID} $(ding_installed_version)"
@@ -4346,6 +4564,11 @@ if [[ $(systemctl get-default) == graphical.target ]]; then
 else
   sudo systemctl set-default graphical.target
   note "default target: graphical.target (set now)"
+fi
+
+if [[ ${PROFILE} == full ]]; then
+  log "Media servers (OwnTone + Navidrome library ${MEDIA_MUSIC_DIR}, OwnTone memory limit)"
+  configure_media_servers
 fi
 
 # Socket activation makes Cockpit available without starting a desktop session.
