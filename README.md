@@ -642,10 +642,10 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   (legacy Rust MSI packages are removed). Balun and Transom have no WinGet packages yet,
   so each installs from its SHA-256-verified GitHub release (silent Inno Setup) and switches
   to `jm2.Balun` / `jm2.Transom` automatically once that ID resolves. GooGet comes from `google/googet`'s
-  v3.5.0 GitHub release (the first upstream release whose `googet install` honours
-  `Provides`): the portable zip for the machine's architecture, checked against the
+  v3.5.1 GitHub release (3.5.0 was the first upstream release whose `googet install`
+  honours `Provides`): the portable zip for the machine's architecture, checked against the
   SHA-256 pinned in the script before googet.exe and its licence notices are copied in.
-  A googet the script installed from an earlier pinned release (such as the
+  A googet the script installed from an earlier pinned release (such as v3.5.0 or the
   `jm2/googet` v3.5.0-rc2 fork build) is replaced on the next run without `-NoUpgrade`.
   googet is installed to `%ProgramData%\GooGet` the way googet's own
   `install.ps1` does, but with the root created already locked. A pre-existing root is

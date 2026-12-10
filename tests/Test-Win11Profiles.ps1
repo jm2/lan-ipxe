@@ -145,7 +145,7 @@ try {
         Assert-True ($text -match 'a copy this script did not') "$profileName dry run says an unrecorded Ventoy is replaced"
         Assert-True ($text -match 'goose \(retired\) removed if present' -and $text -notmatch 'download_cli\.ps1|Goose-win32') "$profileName dry run removes goose and installs none of it"
         Assert-True ($text -match 'charmbracelet\.crush') "$profileName dry run lists Crush"
-        Assert-True ($text -match 'GooGet: google/googet v3\.5\.0 release zip') "$profileName dry run lists the GooGet release"
+        Assert-True ($text -match 'GooGet: google/googet v3\.5\.1 release zip') "$profileName dry run lists the GooGet release"
         Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') "$profileName dry run lists the game-packages GooGet repo"
         Assert-True ($text -match 'removes repos\\linux-packages\.repo while it still points at http://192\.168\.1\.11:8080/goo/linux-packages') "$profileName dry run lists the retired repo removal"
         Assert-True ($text.IndexOf('SST.opencode') -gt $text.IndexOf('Legacy packages removed') -and $text -match 'SST\.OpenCodeDesktop') "$profileName dry run purges, not installs, OpenCode"
@@ -164,7 +164,7 @@ try {
     $text = $output -join "`n"
     Assert-True ($text -match 'Profile: games; mode: dry-run') 'games dry run announces profile and mode'
     Assert-True ($text -match 'Standalone: nothing from the core or full profiles') 'games dry run is standalone'
-    Assert-True ($text -match 'GooGet: google/googet v3\.5\.0 release zip' -and $text -notmatch 'GoLang\.Go') 'games dry run installs the GooGet release, no build tools'
+    Assert-True ($text -match 'GooGet: google/googet v3\.5\.1 release zip' -and $text -notmatch 'GoLang\.Go') 'games dry run installs the GooGet release, no build tools'
     Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') 'games dry run lists the GooGet repo'
     Assert-True ($text -match 'GOG, Steam, other sources' -and $text -match '20% of the Program Files drive') 'games dry run states source order and reserve'
     Assert-True ($text -match 'Desktop Games folder' -and $text -match '"Games \(\*\)" folders') 'games dry run plans the Desktop Games folder'
@@ -188,7 +188,7 @@ try {
     $text = $output -join "`n"
     Assert-True ($text -match 'Profile: games-repo; mode: dry-run') 'games-repo dry run announces profile and mode'
     Assert-True ($text -match 'Standalone: nothing from the core or full profiles') 'games-repo dry run is standalone'
-    Assert-True ($text -match 'GooGet: google/googet v3\.5\.0 release zip' -and $text -notmatch 'GoLang\.Go') 'games-repo dry run installs the GooGet release, no build tools'
+    Assert-True ($text -match 'GooGet: google/googet v3\.5\.1 release zip' -and $text -notmatch 'GoLang\.Go') 'games-repo dry run installs the GooGet release, no build tools'
     Assert-True ($text -match 'repo game-packages -> http://192\.168\.1\.11:8080/goo/game-packages') 'games-repo dry run lists the GooGet repo'
     Assert-True ($text -match 'No games') 'games-repo dry run installs no games'
     Assert-True ($text -match 'Desktop Games folder') 'games-repo dry run plans the Desktop Games folder'
@@ -342,21 +342,22 @@ Assert-True ((($picked | ForEach-Object { $_.Source }) -join ',') -eq 'new-noarc
 Write-Output 'GAMES SELECTION PASSED'
 
 # --- GooGet: the pinned release, googet.conf and the repo file --------------
-Assert-True ($GooGetReleaseRepo -eq 'google/googet' -and $GooGetReleaseTag -eq 'v3.5.0' -and $GooGetReleaseVersion -eq '3.5.0@0') 'GooGet comes from the google/googet v3.5.0 release'
+Assert-True ($GooGetReleaseRepo -eq 'google/googet' -and $GooGetReleaseTag -eq 'v3.5.1' -and $GooGetReleaseVersion -eq '3.5.1@0') 'GooGet comes from the google/googet v3.5.1 release'
 foreach ($arch in @('AMD64', 'ARM64')) {
     $release = Get-GooGetRelease -Architecture $arch
     Assert-True ($release.Sha256 -match '^[0-9a-f]{64}$') "the $arch GooGet zip is pinned by SHA-256"
-    Assert-True ($release.Name -like "googet-3.5.0-windows-*.zip" -and $release.Url -eq "https://github.com/google/googet/releases/download/v3.5.0/$($release.Name)") "the $arch GooGet zip comes from the release"
+    Assert-True ($release.Name -like "googet-3.5.1-windows-*.zip" -and $release.Url -eq "https://github.com/google/googet/releases/download/v3.5.1/$($release.Name)") "the $arch GooGet zip comes from the release"
 }
 Assert-True ((Get-GooGetRelease -Architecture 'AMD64').Name -like '*-x64.zip' -and (Get-GooGetRelease -Architecture 'ARM64').Name -like '*-arm64.zip') 'each architecture gets its own zip'
 $threw = $false
 try { Get-GooGetRelease -Architecture 'x86' | Out-Null } catch { $threw = $true }
 Assert-True $threw 'an architecture without a release build is refused'
 $release = Get-GooGetRelease -Architecture 'AMD64'
-Assert-True (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'google/googet'; Tag = 'v3.5.0'; Sha256 = $release.Sha256 }) -Release $release) 'the pinned release is current'
+Assert-True (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'google/googet'; Tag = 'v3.5.1'; Sha256 = $release.Sha256 }) -Release $release) 'the pinned release is current'
 Assert-True (-not (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = ''; Tag = ''; Sha256 = '' }) -Release $release)) 'a source-built or foreign googet is replaced'
 Assert-True (-not (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'google/googet'; Tag = 'v3.4.1'; Sha256 = $release.Sha256 }) -Release $release)) 'an older release is replaced'
-# The marker earlier runs wrote for the fork build this release supersedes.
+# The markers earlier runs wrote for the releases this one supersedes.
+Assert-True (-not (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'google/googet'; Tag = 'v3.5.0'; Sha256 = 'f3598c19fa9bbd4c5226355bb311e1d70f4ca24fe074311e078b32db0d4a0be5' }) -Release $release)) 'the google/googet v3.5.0 release is replaced'
 Assert-True (-not (Test-GooGetReleaseCurrent -Install ([pscustomobject]@{ Repo = 'jm2/googet'; Tag = 'v3.5.0-rc2'; Sha256 = 'b6b226550c95448d7dcf85e889f487c8ea5f7395c3bbe1ad1993635eac74c091' }) -Release $release)) 'the jm2/googet v3.5.0-rc2 fork build is replaced'
 Assert-True (-not (Test-GooGetReleaseCurrent -Install $null -Release $release)) 'a missing googet is installed'
 Assert-True ((Get-GooGetConfText -Text '') -eq "allowunsafeurl: true`n") 'empty googet.conf gains allowunsafeurl'
