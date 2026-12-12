@@ -96,6 +96,42 @@ test_root_put_file_unreadable_dir() (
   (( changed == 0 )) || fail "$1: an unchanged root file in an unreadable directory was reinstalled"
 )
 
+# --check reads a file in a root-only directory through cached sudo (and
+# reports it unverified, not drifted, without it); a file the user can read,
+# or one that is really missing, is compared directly. Status words only:
+# each script words its labels its own way.
+test_check_file_root_only() (
+  load_helpers "$1"
+  local root=${TEST_ROOT}/check-file-${1%.sh} out
+  mkdir -p "${root}/open" "${root}/locked"
+  printf 'want\n' >"${root}/src"
+  cp -- "${root}/src" "${root}/open/same"
+  printf 'other\n' >"${root}/open/differs"
+  cp -- "${root}/src" "${root}/locked/same"
+  printf 'other\n' >"${root}/locked/differs"
+  chmod 0000 "${root}/locked"
+  sudo() {
+    local rc=0
+    [[ ${1:-} == -n ]] && shift
+    [[ ${SUDO_CACHED:-0} == 1 ]] || return 1
+    chmod 0755 "${root}/locked"
+    "$@" || rc=$?
+    chmod 0000 "${root}/locked"
+    return "${rc}"
+  }
+  statuses() { awk '{ printf "%s ", $1 }'; }
+  SUDO_CACHED=0
+  out=$({ check_file "${root}/src" "${root}/open/same"; check_file "${root}/src" "${root}/open/differs"
+    check_file "${root}/src" "${root}/open/missing"; check_file "${root}/src" "${root}/gone/dir/missing"
+    check_file "${root}/src" "${root}/locked/same"; } | statuses)
+  [[ ${out} == 'CURRENT DRIFT DRIFT DRIFT NOTE ' ]] || { chmod 0755 "${root}/locked"; fail "$1: check_file without sudo: ${out}"; }
+  SUDO_CACHED=1
+  out=$({ check_file <(printf 'want\n') "${root}/locked/same"; check_file "${root}/src" "${root}/locked/differs"
+    check_file "${root}/src" "${root}/locked/missing"; } | statuses)
+  chmod 0755 "${root}/locked"
+  [[ ${out} == 'CURRENT DRIFT DRIFT ' ]] || fail "$1: check_file with cached sudo: ${out}"
+)
+
 test_root_put_file_failure() {
   local script=$1 case_dir=${TEST_ROOT}/root-failure-${1%.sh} rc=0
   install -d "${case_dir}"
@@ -598,6 +634,8 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh setup-debian
   printf 'PASS %s root put_file failure propagation\n' "${script}"
   test_root_put_file_unreadable_dir "${script}"
   printf 'PASS %s root put_file converges under a root-only directory\n' "${script}"
+  test_check_file_root_only "${script}"
+  printf 'PASS %s --check reads root-only files through cached sudo (NOTE without it)\n' "${script}"
   test_freon_sensors "${script}"
   printf 'PASS %s Freon panel sensors per CPU/GPU platform\n' "${script}"
   test_cpu_platform "${script}"

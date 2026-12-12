@@ -364,7 +364,9 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
 - `--dry-run` — offline, read-only plan for the selected profile (no sudo, network, or
   writes); exits 0.
 - `--check` — read-only state report (`CURRENT`/`DRIFT`); exits 0 when converged, 2 on
-  drift, 1 on error.
+  drift, 1 on error. On Linux, files only root can read (the firewalld and audit
+  configuration) are compared through a cached `sudo` and listed as unverified `NOTE`s
+  without one, so run `sudo -v` first for a complete report.
 - `--no-upgrade` — install what is missing without upgrading what is already
   installed. On Arch this refuses without existing sync databases and warns that it is
   a partial upgrade.

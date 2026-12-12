@@ -764,6 +764,42 @@ test_game_repo_install() (
   [[ $(cat "${calls}") == 'pacman -S --needed --noconfirm carryout-bin crossdock-bin transom-bin tributary-bin bugdom2 dxvk-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
     || fail "--no-upgrade touched installed packages: $(cat "${calls}")"
 )
+# --check compares a root file in a root-only directory (/etc/firewalld,
+# /etc/audit) through cached sudo, owner and mode included; without cached
+# sudo it is unverified, not drift.
+test_check_managed_file_root_only() (
+  load_helpers
+  local root=${TEST_ROOT}/check-managed out
+  mkdir -p "${root}/locked"
+  printf 'want\n' >"${root}/src"
+  install -m 0644 "${root}/src" "${root}/locked/same"
+  install -m 0600 "${root}/src" "${root}/locked/mode"
+  chmod 0000 "${root}/locked"
+  # sudo opens the locked directory for the one command and reports root
+  # ownership, as on a real system.
+  sudo() {
+    local rc=0
+    [[ ${1:-} == -n ]] && shift
+    [[ ${SUDO_CACHED:-0} == 1 ]] || return 1
+    chmod 0755 "${root}/locked"
+    case $1 in
+      stat) shift; command stat "$@" | sed -E 's/:[0-9]+:[0-9]+$/:0:0/' || rc=$? ;;
+      *) "$@" || rc=$? ;;
+    esac
+    chmod 0000 "${root}/locked"
+    return "${rc}"
+  }
+  SUDO_CACHED=0
+  out=$(check_managed_file root "${root}/src" "${root}/locked/same" 0644 | awk '{ printf "%s ", $1 }')
+  [[ ${out} == 'NOTE ' ]] || { chmod 0755 "${root}/locked"; fail "root-only file without sudo: ${out}"; }
+  SUDO_CACHED=1
+  out=$({ check_managed_file root "${root}/src" "${root}/locked/same" 0644
+    check_managed_file root "${root}/src" "${root}/locked/mode" 0644
+    check_managed_file root "${root}/src" "${root}/locked/missing" 0644; } | awk '{ printf "%s ", $1 }')
+  chmod 0755 "${root}/locked"
+  [[ ${out} == 'CURRENT DRIFT DRIFT ' ]] || fail "root-only files with cached sudo: ${out}"
+)
+
 # Lutris is retired: an installed package is removed once with pacman -Rns
 # (only the package; nothing in the home directory), and a removal that leaves
 # it behind fails closed.
@@ -792,9 +828,11 @@ test_lutris_retirement() (
 
 test_game_repo_install
 printf 'PASS Arch game-packages installs, AUR replacement and off-LAN AUR fallback\n'
+printf 'PASS Arch game-packages repository: every profile, pinned key, LAN-only include\n'
 test_lutris_retirement
 printf 'PASS Arch removes the retired Lutris package once\n'
-printf 'PASS Arch game-packages repository: every profile, pinned key, LAN-only include\n'
+test_check_managed_file_root_only
+printf 'PASS Arch --check inspects root-only files through cached sudo (NOTE without it)\n'
 test_profile_selection
 printf 'PASS Arch core/full package selection (games/media full-only, rustup, no r8152-dkms)\n'
 test_managed_files_are_applied

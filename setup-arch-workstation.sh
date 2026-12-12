@@ -2867,12 +2867,8 @@ install_game_firewall_services() {
 check_game_firewall_services() {
   local service
   while read -r service; do
-    if cmp -s "${FILES}/etc/firewalld/services/${service}.xml" \
-        "/etc/firewalld/services/${service}.xml"; then
-      report CURRENT "/etc/firewalld/services/${service}.xml"
-    else
-      report DRIFT "/etc/firewalld/services/${service}.xml: missing or differs from files/"
-    fi
+    check_file "${FILES}/etc/firewalld/services/${service}.xml" \
+      "/etc/firewalld/services/${service}.xml"
   done < <(game_firewall_services)
 }
 
@@ -2898,18 +2894,11 @@ check_games_firewall() {
   check_game_firewall_services
   mapfile -t services < <(games_policy_services)
   if printf '%s\n' "${services[@]}" | grep -qx steam-streaming; then
-    if cmp -s "${FILES}/etc/firewalld/services/steam-streaming.xml" /etc/firewalld/services/steam-streaming.xml; then
-      report CURRENT "/etc/firewalld/services/steam-streaming.xml"
-    else
-      report DRIFT "/etc/firewalld/services/steam-streaming.xml: missing or differs from files/"
-    fi
+    check_file "${FILES}/etc/firewalld/services/steam-streaming.xml" \
+      /etc/firewalld/services/steam-streaming.xml
   fi
-  if cmp -s <(render_games_policy "${services[@]}") \
-      "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml"; then
-    report CURRENT "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml (rendered)"
-  else
-    report DRIFT "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml: differs from the rendered policy"
-  fi
+  check_file <(render_games_policy "${services[@]}") \
+    "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml" 'differs from the rendered policy'
 }
 
 # apply_games_firewall: install the game service definitions and the policy
@@ -3121,15 +3110,58 @@ report() {
   esac
 }
 
+# file_matches <src> <dst>: 0 when <dst> holds <src>'s content, 1 when it
+# differs or is missing, 2 when it cannot be read: a root-only directory
+# (/etc/firewalld, /etc/audit) without cached sudo. <dst> is read through
+# `sudo -n cat` rather than handing <src> to sudo, which closes the /dev/fd
+# descriptors a rendered (process-substitution) <src> lives on.
+file_matches() {
+  local src=$1 dst=$2 dir=${2%/*}
+  # The nearest directory that visibly exists: when the user can search it,
+  # a <dst> that is not there is really missing.
+  while [[ -n ${dir} && ! -e ${dir} ]]; do dir=${dir%/*}; done
+  if [[ -r ${dst} ]] || { [[ ! -e ${dst} ]] && [[ -x ${dir:-/} ]]; }; then
+    cmp -s -- "${src}" "${dst}" && return 0
+    return 1
+  fi
+  if sudo -n true 2>/dev/null; then
+    sudo -n cat -- "${dst}" 2>/dev/null | cmp -s -- "${src}" - && return 0
+    return 1
+  fi
+  return 2
+}
+
+# check_file <src> <dst> [drift detail]: CURRENT/DRIFT for one file, or a
+# NOTE when only root can read it and sudo is not cached.
+check_file() {
+  local detail=${3:-missing or differs from files/} rc=0
+  file_matches "$1" "$2" || rc=$?
+  case ${rc} in
+    0) report CURRENT "$2" ;;
+    1) report DRIFT "$2: ${detail}" ;;
+    *) report NOTE "$2: unverified (root-only; run sudo -v first)" ;;
+  esac
+}
+
 # check_managed_file <user|root> <src> <dst> <mode>: the read-only mirror of
-# put_file's convergence test.
+# put_file's convergence test. A file only root can read (/etc/firewalld and
+# /etc/audit are 0750) is inspected through cached sudo, and reported
+# unverified rather than drifted without it.
 check_managed_file() {
-  local owner=$1 src=$2 dst=$3 mode=$4 uid=${EUID} gid expected_mode
+  local owner=$1 src=$2 dst=$3 mode=$4 uid=${EUID} gid expected_mode rc=0
+  local -a as_root=()
   gid=$(id -g) || die "could not determine the current user's primary group"
   if [[ ${owner} == root ]]; then uid=0; gid=0; fi
   expected_mode=$(printf '%o' "$((8#${mode}))")
-  if [[ -f ${dst} && ! -L ${dst} ]] && cmp -s -- "${src}" "${dst}" \
-     && [[ $(stat -c '%a:%u:%g' -- "${dst}") == "${expected_mode}:${uid}:${gid}" ]]; then
+  file_matches "${src}" "${dst}" || rc=$?
+  if (( rc == 2 )); then
+    report NOTE "${dst}: unverified (root-only; run sudo -v first)"
+    return 0
+  fi
+  # A match through sudo means the user cannot read the file; stat it as root.
+  [[ -r ${dst} ]] || as_root=(sudo -n)
+  if (( rc == 0 )) && "${as_root[@]}" test -f "${dst}" && ! "${as_root[@]}" test -L "${dst}" \
+     && [[ $("${as_root[@]}" stat -c '%a:%u:%g' -- "${dst}") == "${expected_mode}:${uid}:${gid}" ]]; then
     report CURRENT "${dst}"
   else
     report DRIFT "${dst}: differs from files/${src#"${FILES}"/} (content, type, mode or owner)"
@@ -3182,12 +3214,8 @@ check_security_state() {
   else
     report DRIFT "/etc/clamav/clamd.conf: differs from the rendered configuration"
   fi
-  if cmp -s <(render_lan_zone "${FIREWALL_LAN_SERVICES[@]}") \
-      /etc/firewalld/zones/workstation-lan.xml; then
-    report CURRENT "/etc/firewalld/zones/workstation-lan.xml (rendered)"
-  else
-    report DRIFT "/etc/firewalld/zones/workstation-lan.xml: differs from the rendered zone"
-  fi
+  check_file <(render_lan_zone "${FIREWALL_LAN_SERVICES[@]}") \
+    /etc/firewalld/zones/workstation-lan.xml 'differs from the rendered zone'
   if [[ -e ${RETIRED_GAMES_POLICY_FILE} ]]; then
     report DRIFT "${RETIRED_GAMES_POLICY_FILE}: invalid policy name (firewalld ignores its whole configuration); removed on apply"
   fi

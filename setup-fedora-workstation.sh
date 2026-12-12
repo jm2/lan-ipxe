@@ -853,12 +853,8 @@ install_game_firewall_services() {
 check_game_firewall_services() {
   local service
   while read -r service; do
-    if cmp -s "${FILES}/etc/firewalld/services/${service}.xml" \
-        "/etc/firewalld/services/${service}.xml"; then
-      check_report CURRENT "file /etc/firewalld/services/${service}.xml"
-    else
-      check_report DRIFT "file /etc/firewalld/services/${service}.xml"
-    fi
+    check_file "${FILES}/etc/firewalld/services/${service}.xml" \
+      "/etc/firewalld/services/${service}.xml"
   done < <(game_firewall_services)
 }
 
@@ -3263,18 +3259,12 @@ check_games_firewall() {
   check_game_firewall_services
   mapfile -t services < <(games_policy_services)
   if printf '%s\n' "${services[@]}" | grep -qx steam-streaming; then
-    if cmp -s "${FILES}/etc/firewalld/services/steam-streaming.xml" /etc/firewalld/services/steam-streaming.xml; then
-      check_report CURRENT "file /etc/firewalld/services/steam-streaming.xml"
-    else
-      check_report DRIFT "file /etc/firewalld/services/steam-streaming.xml"
-    fi
+    check_file "${FILES}/etc/firewalld/services/steam-streaming.xml" \
+      /etc/firewalld/services/steam-streaming.xml
   fi
-  if cmp -s <(render_games_policy "${services[@]}") \
-      "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml"; then
-    check_report CURRENT "file /etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml (rendered)"
-  else
-    check_report DRIFT "file /etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml (rendered)"
-  fi
+  check_file <(render_games_policy "${services[@]}") \
+    "/etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml" \
+    "file /etc/firewalld/policies/${GAMES_FIREWALL_POLICY}.xml (rendered)"
 }
 
 # apply_games_firewall: install the game service definitions and the policy
@@ -3919,6 +3909,39 @@ check_report() {
   [[ $1 != DRIFT ]] || CHECK_DRIFT=1
 }
 
+# file_matches <src> <dst>: 0 when <dst> holds <src>'s content, 1 when it
+# differs or is missing, 2 when it cannot be read: a root-only directory
+# (/etc/firewalld, /etc/audit) without cached sudo. <dst> is read through
+# `sudo -n cat` rather than handing <src> to sudo, which closes the /dev/fd
+# descriptors a rendered (process-substitution) <src> lives on.
+file_matches() {
+  local src=$1 dst=$2 dir=${2%/*}
+  # The nearest directory that visibly exists: when the user can search it,
+  # a <dst> that is not there is really missing.
+  while [[ -n ${dir} && ! -e ${dir} ]]; do dir=${dir%/*}; done
+  if [[ -r ${dst} ]] || { [[ ! -e ${dst} ]] && [[ -x ${dir:-/} ]]; }; then
+    cmp -s -- "${src}" "${dst}" && return 0
+    return 1
+  fi
+  if sudo -n true 2>/dev/null; then
+    sudo -n cat -- "${dst}" 2>/dev/null | cmp -s -- "${src}" - && return 0
+    return 1
+  fi
+  return 2
+}
+
+# check_file <src> <dst> [label]: CURRENT/DRIFT for one file, or a NOTE when
+# only root can read it and sudo is not cached.
+check_file() {
+  local label=${3:-file $2} rc=0
+  file_matches "$1" "$2" || rc=$?
+  case ${rc} in
+    0) check_report CURRENT "${label}" ;;
+    1) check_report DRIFT "${label}" ;;
+    *) check_report NOTE "${label}: unverified (root-only; run sudo -v first)" ;;
+  esac
+}
+
 package_present() {
   rpm -q --quiet -- "$1" 2>/dev/null || rpm -q --quiet --whatprovides -- "$1" 2>/dev/null
 }
@@ -3935,12 +3958,8 @@ check_security_state() {
   else
     check_report DRIFT "file /etc/clamd.d/scan.conf (rendered)"
   fi
-  if cmp -s <(render_lan_zone "${FIREWALL_LAN_SERVICES[@]}") \
-      /etc/firewalld/zones/workstation-lan.xml; then
-    check_report CURRENT "file /etc/firewalld/zones/workstation-lan.xml (rendered)"
-  else
-    check_report DRIFT "file /etc/firewalld/zones/workstation-lan.xml (rendered)"
-  fi
+  check_file <(render_lan_zone "${FIREWALL_LAN_SERVICES[@]}") \
+    /etc/firewalld/zones/workstation-lan.xml "file /etc/firewalld/zones/workstation-lan.xml (rendered)"
   if [[ -e ${RETIRED_GAMES_POLICY_FILE} ]]; then
     check_report DRIFT "${RETIRED_GAMES_POLICY_FILE}: invalid policy name (firewalld ignores its whole configuration); removed on apply"
   fi
@@ -4108,11 +4127,7 @@ check_state() {
   done
   for entry in "${MANAGED_FILES[@]}"; do
     src=${FILES}/${entry%%|*} dst=${entry#*|}
-    if cmp -s -- "${src}" "${dst}"; then
-      check_report CURRENT "file ${dst}"
-    else
-      check_report DRIFT "file ${dst}"
-    fi
+    check_file "${src}" "${dst}"
   done
   for entry in "${RTL_USB_FW[@]}"; do
     name=${entry%%|*}

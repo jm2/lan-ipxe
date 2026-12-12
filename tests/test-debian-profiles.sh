@@ -676,6 +676,7 @@ SHARED_WITH_FEDORA=(
   strip_opencode_path_lines remove_native_opencode
   put_file ensure_symlink enable_unit flatpak_install rewrite_config_file
   render_clamd_config clamav_db_missing bootstrap_clamav_db ensure_started_unit
+  check_report file_matches check_file
   render_lan_zone render_wazuh_config configure_wazuh_agent wazuh_service_action
   disable_audit_task_never audit_rules_effective
   render_owntone_config render_navidrome_config configure_media_servers
