@@ -1791,8 +1791,12 @@ put_file() {
   fi
   local src=$1 dst=$2 mode=${3:-0644} expected_mode
   expected_mode=$(printf '%o' "$((8#${mode}))")
-  if [[ -f ${dst} && ! -L ${dst} ]] && cmp -s -- "${src}" "${dst}" \
-     && [[ $(stat -c '%a:%u:%g' -- "${dst}") == "${expected_mode}:${expected_uid}:${expected_gid}" ]]; then
+  # A root file is compared as root: /etc/firewalld and /etc/audit are 0750,
+  # and an unreadable copy would be reinstalled (and its follow-ups rerun)
+  # on every pass.
+  if "${as_root[@]}" test -f "${dst}" && ! "${as_root[@]}" test -L "${dst}" \
+     && "${as_root[@]}" cmp -s -- "${src}" "${dst}" \
+     && [[ $("${as_root[@]}" stat -c '%a:%u:%g' -- "${dst}") == "${expected_mode}:${expected_uid}:${expected_gid}" ]]; then
     note "${dst}: up to date"
     return 0
   fi

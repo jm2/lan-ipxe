@@ -62,6 +62,40 @@ test_put_file_failure() {
   [[ ! -e ${case_dir}/target ]]
 }
 
+# A root file in a directory only root can read (/etc/firewalld,
+# /etc/audit/rules.d) converges: the comparison runs through sudo, so an
+# unchanged file is not reinstalled (and its reloads rerun) on every pass.
+test_root_put_file_unreadable_dir() (
+  load_helpers "$1"
+  local case_dir=${TEST_ROOT}/root-unreadable-${1%.sh}
+  local locked=${case_dir}/locked
+  install -d "${locked}"
+  printf 'desired\n' >"${case_dir}/source"
+  # sudo opens the locked directory for the one command and reports root
+  # ownership, as on a real system.
+  sudo() {
+    local rc=0
+    chmod 0755 "${locked}"
+    case $1 in
+      restorecon) ;;
+      install) shift; local args=(); while (( $# )); do
+          case $1 in -o|-g) shift ;; *) args+=("$1") ;; esac; shift; done
+        command install "${args[@]}" || rc=$? ;;
+      stat) shift; command stat "$@" | sed -E 's/:[0-9]+:[0-9]+$/:0:0/' || rc=$? ;;
+      *) "$@" || rc=$? ;;
+    esac
+    chmod 0000 "${locked}"
+    return "${rc}"
+  }
+  chmod 0000 "${locked}"
+  put_file -s "${case_dir}/source" "${locked}/target" >/dev/null
+  (( PUT_FILE_CHANGED == 1 )) || { chmod 0755 "${locked}"; fail "$1: first root install not reported"; }
+  put_file -s "${case_dir}/source" "${locked}/target" >/dev/null
+  local changed=${PUT_FILE_CHANGED}
+  chmod 0755 "${locked}"
+  (( changed == 0 )) || fail "$1: an unchanged root file in an unreadable directory was reinstalled"
+)
+
 test_root_put_file_failure() {
   local script=$1 case_dir=${TEST_ROOT}/root-failure-${1%.sh} rc=0
   install -d "${case_dir}"
@@ -562,6 +596,8 @@ for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
   printf 'PASS %s user put_file failure propagation\n' "${script}"
   test_root_put_file_failure "${script}"
   printf 'PASS %s root put_file failure propagation\n' "${script}"
+  test_root_put_file_unreadable_dir "${script}"
+  printf 'PASS %s root put_file converges under a root-only directory\n' "${script}"
   test_freon_sensors "${script}"
   printf 'PASS %s Freon panel sensors per CPU/GPU platform\n' "${script}"
   test_cpu_platform "${script}"
