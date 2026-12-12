@@ -481,7 +481,9 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   from rustup: an installed distro `rust` (and its split packages) is replaced by
   `rustup`, and each user gets the stable toolchain with rustfmt, clippy, and
   rust-analyzer. `[multilib]` is enabled only by the full profile, which adds Steam,
-  Lutris, the lib32 graphics stack, and the AUR games. Full also adds the LAN's
+  the lib32 graphics stack, and the AUR games. Lutris is retired: every core or full
+  run removes the package (`pacman -Rns`), leaving `~/Games` and its settings in the
+  home directory. Full also adds the LAN's
   `[game-packages]` repository (crossdock on enthoo): crossdock's key from
   `files/keys/game-packages.asc`, pinned by fingerprint and locally signed with
   `pacman-key`, and `Include = /etc/pacman.d/game-packages.conf` at the end of
@@ -523,8 +525,10 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   through, and the run warns if either still cannot read the library. A drop-in
   raises OwnTone's upstream `MemoryMax=256M` (sized for a Raspberry Pi, and filled
   by page cache when a library of ~12,000 files is indexed) to 1G. A server whose
-  configuration changed is restarted only if it is running. Full also adds Lutris, Steam with its
+  configuration changed is restarted only if it is running. Full also adds Steam with its
   i686 libraries (x86_64), the io.jor.* game Flatpaks, and desktop media apps.
+  Lutris is retired: every core or full run removes the package, leaving `~/Games`
+  and its settings in the home directory.
   Full on x86_64 also adds the LAN's `game-packages` repo (crossdock on enthoo) with
   `repo_gpgcheck=1` against the vendored, fingerprint-pinned key and
   `skip_if_unavailable=True`, so dnf carries on without it off the LAN.

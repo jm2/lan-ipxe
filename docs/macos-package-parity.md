@@ -77,7 +77,7 @@ Core parity is default. Full contains the additional heavy developer and optiona
 | `fuse` (F), `fuse-libs` (F), `fuse2` (A) | exception | Do not install a macFUSE system extension or change security policy merely for Linux FUSE parity |
 | `chromium` (A/F), `makemkv` (A) | exception | Homebrew cask disabled; retain installed copies (Chrome/Firefox supply browser parity) |
 | `lineageos-devel` (A), `mstflint` (A), `schedtool` (F) | exception | Linux ROM build/scheduler/firmware tooling lacks an established supported Mac use case |
-| `dxvk-bin` (A), `lutris` (A/F), `luxtorpeda-bin` (A) | exception | Linux/Wine gaming integration is outside the approved native Mac setup; no compatibility-prefix migration |
+| `dxvk-bin` (A), `luxtorpeda-bin` (A) | exception | Linux/Wine gaming integration is outside the approved native Mac setup; no compatibility-prefix migration |
 | `airshipper` (A), `maniadrive` (A), `openarena` (A), `tremulous-grangerhub-bin` (A), `unigine-heaven` (A) | exception | No reviewed maintained native ARM64 artifact in this manifest; no arbitrary source builds |
 | `tuxracer` (A) | excluded | Inventoried Extreme Tux Racer is a Store app |
 | `bugdom` (A), `bugdom2` (A), `mightymike` (A), `nanosaur` (A), `nanosaur2` (A), `ottomatic` (A) | full | Checksum-pinned Jorio app release; bundled resources only |

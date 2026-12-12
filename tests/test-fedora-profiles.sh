@@ -136,6 +136,10 @@ test_profile_selection() {
       for item in goose goose-desktop; do
         ! has_line "${item}" "${tools}" || fail "${arch}/${profile}: still installs retired ${item}"
       done
+      # Lutris is retired: never installed, and the plan says it is removed.
+      ! has_line lutris "${pkgs}" || fail "${arch}/${profile}: still installs retired lutris"
+      [[ ${out} == *'the Lutris package (~/Games and its settings stay)'* ]] \
+        || fail "${arch}/${profile}: plan does not announce the Lutris removal"
       # Claude Code self-updates natively; its RPM repo and the unused NVIDIA repo are retired.
       for item in claude-code rpmfusion-nonfree-nvidia-driver; do
         ! has_line "${item}" "${pkgs}" || fail "${arch}/${profile}: still requests package ${item}"
@@ -145,7 +149,7 @@ test_profile_selection() {
         || fail "${arch}/${profile}: omits the core Resources Flatpak"
 
       if [[ ${profile} == core ]]; then
-        for item in lutris steam rhythmbox brasero transmission transmission-gtk \
+        for item in steam rhythmbox brasero transmission transmission-gtk \
             transmission-daemon transmission-remote-gtk plexmediaserver glibc-devel.i686; do
           ! has_line "${item}" "${pkgs}" || fail "${arch}/core: requests ${item}"
         done
@@ -156,7 +160,7 @@ test_profile_selection() {
         done
         ! has_line rpmfusion-nonfree-steam "${repos}" || fail "${arch}/core: enables the Steam repo"
       else
-        for item in lutris rhythmbox brasero transmission-gtk transmission-daemon; do
+        for item in rhythmbox brasero transmission-gtk transmission-daemon; do
           has_line "${item}" "${pkgs}" || fail "${arch}/full: omits ${item}"
         done
         # The Pangea games come from game-packages (Flatpaks only as the
@@ -289,6 +293,36 @@ test_distro_rust_purge() (
   : >"${log}"
   purge_distro_rust >/dev/null
   [[ ! -s ${log} ]] || fail 'purge ran again with no distro Rust installed'
+)
+
+# Lutris is retired: an installed package is removed once (only the package;
+# nothing in the home directory) and reported as drift by --check.
+test_lutris_retirement() (
+  local db=${TEST_ROOT}/installed-lutris log=${TEST_ROOT}/lutris-calls
+  printf 'lutris\n' >"${db}"
+  : >"${log}"
+  set --
+  # shellcheck disable=SC1090
+  source <(sed '/^#--- Preflight/,$d' "${SCRIPT}")
+  rpm() { [[ $1 == -q && $2 == --quiet ]] && grep -Fxq -- "$3" "${db}"; }
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    [[ $1 == dnf && $3 == remove ]] && : >"${db}"
+  }
+  remove_lutris_fedora >/dev/null
+  [[ $(cat "${log}") == 'dnf -y remove lutris' ]] \
+    || fail "unexpected Lutris removal: $(cat "${log}")"
+  : >"${log}"
+  remove_lutris_fedora >/dev/null
+  [[ ! -s ${log} ]] || fail 'Lutris removal ran again with Lutris absent'
+  # A removal that leaves the package behind fails closed.
+  printf 'lutris\n' >"${db}"
+  sudo() { :; }
+  if (remove_lutris_fedora) >/dev/null 2>&1; then
+    fail 'a Lutris removal that left the package installed did not fail'
+  fi
+  grep -Fq 'package lutris: installed (Lutris is retired)' <<<"$(declare -f check_state)" \
+    || fail '--check does not report an installed Lutris'
 )
 
 # Fedora 45: protobuf3-c obsoletes protobuf-c; the repair must bypass both the
@@ -786,6 +820,8 @@ test_dry_run_is_offline
 printf 'PASS Fedora dry-run makes no sudo, package-manager, network, or HOME writes\n'
 test_distro_rust_purge
 printf 'PASS Fedora purges installed distro Rust packages before rustup\n'
+test_lutris_retirement
+printf 'PASS Fedora removes the retired Lutris package once; --check reports it\n'
 test_protobuf_c_restore
 test_ffmpeg_swap
 printf 'PASS Fedora swaps ffmpeg-free for RPM Fusion ffmpeg once\n'

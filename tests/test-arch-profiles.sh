@@ -44,7 +44,7 @@ test_argument_parsing() {
 test_profile_selection() (
   load_helpers
   local package
-  local -a games=(steam lutris lib32-vulkan-radeon ollama-cuda ollama-vulkan)
+  local -a games=(steam lib32-vulkan-radeon ollama-cuda ollama-vulkan)
   local -a games_aur=(lgogdownloader airshipper maelstrom)
   local -a games_repo=(steamcmd bugdom nanosaur cro-mag-rally-net-bin ottomatic)
   local -a media=(brasero video-downloader)
@@ -97,6 +97,9 @@ test_profile_selection() (
     array_contains "${package}" "${PKGS_OFFICIAL[@]}" \
       || fail "full official set omits ${package}"
   done
+  # Lutris is retired: in no profile's official or AUR set.
+  ! array_contains lutris "${PKGS_OFFICIAL[@]}" "${PKGS_AUR[@]}" \
+    || fail 'full still installs the retired lutris'
   for package in "${games_aur[@]}" makemkv; do
     array_contains "${package}" "${PKGS_AUR[@]}" \
       || fail "full AUR set omits ${package}"
@@ -155,12 +158,15 @@ test_dry_run_is_offline() {
     [[ ${output} == "Profile: ${profile}; mode: dry-run"* ]] \
       || fail "dry-run ${profile} did not announce its profile"
     if [[ ${profile} == core ]]; then
-      ! grep -Eq '^  (steam|lutris|bugdom|makemkv)$' <<<"${output}" \
+      ! grep -Eq '^  (steam|bugdom|makemkv)$' <<<"${output}" \
         || fail 'core dry-run plans game/media packages'
     else
       grep -Eq '^  steam$' <<<"${output}" || fail 'full dry-run omits steam'
       grep -Fq 'enable [multilib]' <<<"${output}" || fail 'full dry-run omits [multilib]'
     fi
+    ! grep -Eq '^  lutris$' <<<"${output}" || fail "${profile} dry-run installs the retired lutris"
+    grep -Fq 'the lutris package (~/Games and its settings stay)' <<<"${output}" \
+      || fail "${profile} dry-run does not announce the Lutris removal"
     grep -Eq '^  rustup$' <<<"${output}" || fail "${profile} dry-run omits rustup"
   done
   output=$(HOME=${home} PATH=${shims}:${PATH} "${SCRIPT}" --dry-run --no-upgrade) \
@@ -258,6 +264,10 @@ test_check_exit_codes() (
   rc=0; output=$(run_check) || rc=$?
   [[ ${rc} == 2 && ${output} == *'claude-code: installed (replaced by a self-updating native install)'* ]] \
     || fail 'check did not flag the retired claude-code package'
+  installed=' lutris '
+  rc=0; output=$(run_check) || rc=$?
+  [[ ${rc} == 2 && ${output} == *'lutris: installed (Lutris is retired)'* ]] \
+    || fail 'check did not flag the retired lutris package'
   rm -f -- "${HOME}/.local/bin/claude"
   installed=' '
   rc=0; output=$(run_check) || rc=$?
@@ -754,8 +764,36 @@ test_game_repo_install() (
   [[ $(cat "${calls}") == 'pacman -S --needed --noconfirm carryout-bin crossdock-bin transom-bin tributary-bin bugdom2 dxvk-bin mightymike nanosaur nanosaur2 ottomatic steamcmd' ]] \
     || fail "--no-upgrade touched installed packages: $(cat "${calls}")"
 )
+# Lutris is retired: an installed package is removed once with pacman -Rns
+# (only the package; nothing in the home directory), and a removal that leaves
+# it behind fails closed.
+test_lutris_retirement() (
+  load_helpers
+  local db=${TEST_ROOT}/installed-lutris log=${TEST_ROOT}/lutris-calls
+  printf 'lutris\n' >"${db}"
+  : >"${log}"
+  pacman() { [[ $1 == -Q ]] && grep -Fxq -- "$2" "${db}" && printf '%s 0.5.19-1\n' "$2"; }
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    [[ $1 == pacman && $2 == -Rns ]] && : >"${db}"
+  }
+  purge_lutris_arch >/dev/null
+  [[ $(cat "${log}") == 'pacman -Rns --noconfirm lutris' ]] \
+    || fail "unexpected Lutris removal: $(cat "${log}")"
+  : >"${log}"
+  purge_lutris_arch >/dev/null
+  [[ ! -s ${log} ]] || fail 'Lutris removal ran again with Lutris absent'
+  printf 'lutris\n' >"${db}"
+  sudo() { :; }
+  if (purge_lutris_arch) >/dev/null 2>&1; then
+    fail 'a Lutris removal that left the package installed did not fail'
+  fi
+)
+
 test_game_repo_install
 printf 'PASS Arch game-packages installs, AUR replacement and off-LAN AUR fallback\n'
+test_lutris_retirement
+printf 'PASS Arch removes the retired Lutris package once\n'
 printf 'PASS Arch game-packages repository: every profile, pinned key, LAN-only include\n'
 test_profile_selection
 printf 'PASS Arch core/full package selection (games/media full-only, rustup, no r8152-dkms)\n'

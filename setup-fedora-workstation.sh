@@ -11,8 +11,8 @@
 # Profiles (--profile, default core):
 #   core  every developer toolchain, -devel library, editor, agent, browser,
 #         Cockpit (including machines/podman) and desktop setting
-#   full  core plus games (Lutris, Steam and its i686 libraries, the
-#         io.jor.* Flatpaks) and media extras (Navidrome, OwnTone, Plex,
+#   full  core plus games (Steam and its i686 libraries, the io.jor.*
+#         Flatpaks) and media extras (Navidrome, OwnTone, Plex,
 #         Rhythmbox, Brasero, the Transmission GUI/daemon/remote)
 #   games on its own, not on top of core or full, and touching nothing else:
 #         the LAN game-packages repo and every game it publishes for this
@@ -57,7 +57,8 @@
 #      and Plex Media Server, then the latest Navidrome release RPM,
 #      checksummed from its GitHub release metadata, and OwnTone built into an
 #      RPM from its checksummed latest release tarball with
-#      files/rpm/owntone.spec
+#      files/rpm/owntone.spec. The retired Lutris package is removed first
+#      (its game installs and settings in the home directory stay)
 #   4. Antigravity desktop 2.0+, Antigravity CLI, Claude Code, Codex CLI,
 #      and Zed using the latest native vendor artifacts/installers
 #      (checksummed from live upstream release metadata where upstream
@@ -475,7 +476,6 @@ PKGS=(
 PKGS_FULL=(
   brasero
   lgogdownloader
-  lutris
   rhythmbox
   transmission
   transmission-daemon
@@ -1912,6 +1912,19 @@ remove_goose_fedora() {
   else
     note "goose: absent"
   fi
+}
+
+# Lutris is retired on every workstation (full used to install it). Only the
+# package goes: ~/Games, ~/.config/lutris and ~/.local/share/lutris hold the
+# user's game installs and settings, and stay.
+remove_lutris_fedora() {
+  if ! rpm -q --quiet lutris 2>/dev/null; then
+    note "Lutris: absent"
+    return 0
+  fi
+  sudo dnf -y remove lutris || die "could not remove Lutris"
+  ! rpm -q --quiet lutris 2>/dev/null || die "Lutris is still installed"
+  note "Lutris: removed (retired; ~/Games and its settings stay)"
 }
 
 # goose_leftovers [home]: what remove_goose_fedora would remove, one per line.
@@ -3837,7 +3850,7 @@ print_plan() {
   printf 'Profile: %s; mode: dry-run (offline; no sudo, network, or writes)\n' "${PROFILE}"
   printf 'Architecture: %s; upgrades: %s\n' "${ARCH}" \
     "$( (( NO_UPGRADE )) && echo 'skipped (--no-upgrade)' || echo 'dnf upgrade --refresh + flatpak update')"
-  printf 'PLAN: retire legacy Antigravity 1.x repo/package/settings, VSCodium, the Claude Code RPM repo/key/package, OpenCode (CLI + desktop: packages, native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, the Goose RPM or Flatpak; its config stays)\n'
+  printf 'PLAN: retire legacy Antigravity 1.x repo/package/settings, VSCodium, the Claude Code RPM repo/key/package, OpenCode (CLI + desktop: packages, native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher), goose (~/.local/bin/goose, the Goose RPM or Flatpak; its config stays) and the Lutris package (~/Games and its settings stay)\n'
   printf 'PLAN: enable %d repositories:\n' "${#SELECTED_REPOS[@]}"
   printf '  %s\n' "${SELECTED_REPOS[@]}"
   printf 'PLAN: CA-bundle symlinks /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt\n'
@@ -4058,6 +4071,8 @@ check_state() {
   while read -r dst; do
     check_report DRIFT "goose: ${dst} installed (goose is retired)"
   done < <(goose_leftovers "${HOME}")
+  ! rpm -q --quiet lutris 2>/dev/null \
+    || check_report DRIFT "package lutris: installed (Lutris is retired)"
   ! rpm -q --quiet protobuf3-c 2>/dev/null \
     || check_report DRIFT "package protobuf3-c: installed (obsoletes protobuf-c; swapped back)"
   while read -r id; do
@@ -4387,6 +4402,10 @@ restore_protobuf_c
 # RPM Fusion (enabled above) must be in place; ffmpeg-devel is in the package set.
 log "FFmpeg (RPM Fusion full build in place of ffmpeg-free)"
 use_rpmfusion_ffmpeg
+
+# Before the upgrade, so a retired Lutris is not updated first.
+log "Lutris retirement"
+remove_lutris_fedora
 
 if (( NO_UPGRADE )); then
   log "Skipping DNF package updates (--no-upgrade)"

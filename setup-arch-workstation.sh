@@ -12,7 +12,7 @@
 #
 # Profiles: core (the default) is the full developer workstation - every
 # toolchain, editor, agent, browser and admin tool. full adds games (Steam,
-# Lutris, the lib32 graphics stack and [multilib], game AUR packages) and
+# the lib32 graphics stack and [multilib], game AUR packages) and
 # desktop media extras (Brasero, Video Downloader, MakeMKV). games stands
 # alone - it is not added on top of core or full and touches nothing else:
 # it enables [multilib] and the LAN game-packages repository, then installs
@@ -77,7 +77,9 @@
 #      it, and the AUR/pacman antigravity, antigravity-cli, claude-code and
 #      openai-codex packages they replace are removed. OpenCode (CLI and
 #      desktop) and goose (CLI and Desktop) are purged before the package
-#      steps; Crush comes from Charm's crush-bin AUR package (step 12)
+#      steps, as is the retired Lutris package (its game installs and
+#      settings in the home directory stay); Crush comes from Charm's
+#      crush-bin AUR package (step 12)
 #   8. ClamAV: freshclam daemon + one-time DB bootstrap, clamav-daemon (socket
 #      path /run/clamav/clamd.ctl), notify-only on-access scanning of the
 #      invoking user's ~/Downloads, and a mount-table watcher that
@@ -371,7 +373,6 @@ PKGS_OFFICIAL_FULL=(
   lib32-vulkan-radeon
   lib32-vulkan-swrast
   lib32-vulkan-virtio
-  lutris
   # Local LLM runtime, not a toolchain: ollama-cuda pulls in CUDA (~6.4 GB with
   # it). The split backends are co-installable and depend on the base ollama.
   ollama-cuda
@@ -2081,6 +2082,19 @@ purge_replaced_editor_arch() {
   fi
 }
 
+# Lutris is retired on every workstation (full used to install it). Only the
+# package goes: ~/Games, ~/.config/lutris and ~/.local/share/lutris hold the
+# user's game installs and settings, and stay.
+purge_lutris_arch() {
+  if pkg_installed lutris; then
+    sudo pacman -Rns --noconfirm lutris || die "could not remove Lutris"
+    pkg_installed lutris && die "Lutris is still installed"
+    note "Lutris: removed (retired; ~/Games and its settings stay)"
+  else
+    note "Lutris: absent"
+  fi
+}
+
 # The retired comtrya manifest explicitly removed the standalone runtime before
 # requesting the full JDK. Preserve that one-time migration: jre-openjdk and
 # jdk-openjdk conflict, so leaving the old package installed makes the
@@ -3286,6 +3300,7 @@ run_check() {
   while read -r entry; do
     report DRIFT "goose: ${entry} installed (goose is retired)"
   done < <(goose_leftovers "${HOME}")
+  pkg_installed lutris && report DRIFT "lutris: installed (Lutris is retired)"
   if pacman -Q switchworks &>/dev/null; then
     report CURRENT "switchworks: $(pacman -Q switchworks)"
   else
@@ -3399,7 +3414,7 @@ print_plan() {
   else
     printf 'PLAN: game-packages repository not used by core; left as configured\n'
   fi
-  printf 'PLAN: remove legacy antigravity-ide / Antigravity < 2.0, vscodium-bin, OpenCode (%s; native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, Flatpak %s; its config stays) if installed\n' \
+  printf 'PLAN: remove legacy antigravity-ide / Antigravity < 2.0, vscodium-bin, OpenCode (%s; native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher), goose (~/.local/bin/goose, Flatpak %s; its config stays) and the lutris package (~/Games and its settings stay) if installed\n' \
     "${OPENCODE_PKGS[*]}" "${GOOSE_DESKTOP_FLATPAK}"
   if (( NO_UPGRADE )); then
     printf 'PLAN: --no-upgrade: skip pacman -Syu; refuse unless every repository sync DB exists\n'
@@ -3566,6 +3581,7 @@ purge_legacy_antigravity_arch
 purge_replaced_editor_arch
 purge_opencode_arch
 remove_goose_arch
+purge_lutris_arch
 
 #--- 1. [multilib] ----------------------------------------------------------
 # Only the full profile needs it; core leaves an already-enabled repository
