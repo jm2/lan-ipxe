@@ -1,0 +1,8 @@
+// Installed by setup-debian-workstation.sh on bare metal only, matching
+// Fedora's dnf5-automatic reboot = when-needed: once an unattended upgrade
+// leaves /var/run/reboot-required, the machine reboots right away, logged-in
+// users or not. Google's guest VMs are never rebooted from inside: ChromeOS
+// and Android restart them with the host.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "now";

@@ -1,0 +1,831 @@
+#!/usr/bin/env bash
+# Mocked, CI-safe checks for setup-debian-workstation.sh profiles, guest
+# environments and modes. Every external command the script could mutate
+# through is shimmed to log and fail, so a passing run proves --dry-run stayed
+# offline and read-only.
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+SCRIPT=${REPO_ROOT}/setup-debian-workstation.sh
+TEST_ROOT=$(mktemp -d -p "${TMPDIR:-/var/tmp}" debian-profiles.XXXXXX)
+trap 'rm -rf -- "${TEST_ROOT}"' EXIT
+
+fail() { printf 'ASSERT: %s\n' "$*" >&2; exit 1; }
+
+SHIMS=${TEST_ROOT}/bin
+CALLS=${TEST_ROOT}/calls
+FAKE_HOME=${TEST_ROOT}/home
+mkdir -p "${SHIMS}"
+for command_name in sudo curl wget apt apt-get apt-cache apt-mark dpkg dpkg-query dpkg-divert \
+    debconf-set-selections flatpak git systemctl rustup locale-gen gpg; do
+  printf '#!/bin/sh\necho "%s $*" >>"%s"\nexit 1\n' "${command_name}" "${CALLS}" \
+    >"${SHIMS}/${command_name}"
+  chmod +x "${SHIMS}/${command_name}"
+done
+printf '#!/bin/sh\nprintf "%%s\\n" "${FAKE_ARCH:?}"\n' >"${SHIMS}/uname"
+chmod +x "${SHIMS}/uname"
+
+run_script() {
+  local arch=$1
+  shift
+  HOME=${FAKE_HOME} FAKE_ARCH=${arch} PATH="${SHIMS}:${PATH}" \
+    bash "${SCRIPT}" "$@"
+}
+
+# Print the indented entries of one PLAN section from dry-run output.
+plan_section() {
+  awk -v header="$1" '
+    index($0, "PLAN: ") == 1 { on = (index($0, header) > 0); next }
+    on && /^  / { sub(/^  /, ""); print }
+  ' <<<"$2"
+}
+
+has_line() { grep -Fxq -- "$1" <<<"$2"; }
+
+# load_helpers: everything before the preflight marker, with no arguments.
+load_helpers() {
+  set --
+  # shellcheck disable=SC1090
+  source <(sed '/^#--- Preflight/,$d' "${SCRIPT}")
+  # Sourced through /dev/fd, the script would look for its payloads there.
+# shellcheck disable=SC2034  # read by the sourced helpers
+  FILES=${REPO_ROOT}/files SCRIPT_DIR=${REPO_ROOT}
+}
+
+test_argument_parsing() {
+  local rc out args
+  for args in '--profile' '--profile other' '--check --dry-run' '--dry-run --check' \
+      '--bogus' '--wazuh-manager' '--guest' '--guest chromebook'; do
+    rc=0
+    # shellcheck disable=SC2086
+    out=$(run_script x86_64 ${args} 2>&1 >/dev/null) || rc=$?
+    [[ ${rc} == 1 ]] || fail "'${args}' exited ${rc}, expected 1"
+    [[ ${out} == *Usage:* ]] || fail "'${args}' did not print usage on stderr"
+  done
+  # The Fedora/Arch games profiles are refused with the reason.
+  for args in games big-games games-repo; do
+    rc=0
+    out=$(run_script x86_64 --dry-run --profile "${args}" 2>&1 >/dev/null) || rc=$?
+    [[ ${rc} == 1 && ${out} == *'publishes no apt repository'* ]] \
+      || fail "--profile ${args} was not refused (rc ${rc}: ${out})"
+  done
+  # full is bare metal only.
+  for args in crostini android; do
+    rc=0
+    out=$(run_script x86_64 --dry-run --profile full --guest "${args}" 2>&1 >/dev/null) || rc=$?
+    [[ ${rc} == 1 && ${out} == *'--profile full is for bare metal'* ]] \
+      || fail "--profile full was not refused in a ${args} guest (rc ${rc})"
+  done
+  out=$(run_script x86_64 --help) || fail '--help failed'
+  [[ ${out} == *'--profile core|full'* && ${out} == *--no-upgrade* \
+     && ${out} == *--wazuh-manager* && ${out} == *'--guest auto'* ]] \
+    || fail '--help does not document the profile, guest, upgrade and wazuh flags'
+  out=$(run_script x86_64 --dry-run --guest none)
+  [[ ${out} == 'Profile: core; mode: dry-run'* ]] || fail 'default profile is not core'
+  [[ ${out} == *'Environment: metal (--guest)'* ]] || fail '--guest none is not bare metal'
+  out=$(run_script x86_64 --dry-run --profile full --no-upgrade --guest none)
+  [[ ${out} == 'Profile: full; mode: dry-run'* && ${out} == *'skipped (--no-upgrade)'* ]] \
+    || fail 'full/--no-upgrade flags were not honored in any order'
+  out=$(run_script x86_64 --dry-run --wazuh-manager wazuh.lan --guest crostini)
+  [[ ${out} == *'configured for wazuh.lan and enabled'* ]] \
+    || fail '--wazuh-manager did not change the Wazuh plan'
+  if run_script x86_64 --dry-run --wazuh-manager 'not a host' >/dev/null 2>&1; then
+    fail 'an invalid --wazuh-manager value was accepted'
+  fi
+  # Apply and check refuse a system that is not Debian 13+ (CI and this
+  # repository's own hosts are not Debian), before any sudo or network.
+  if [[ $(. /etc/os-release 2>/dev/null; printf '%s' "${ID:-}") != debian ]]; then
+    : >"${CALLS}"
+    rc=0
+    out=$(run_script x86_64 --check 2>&1 >/dev/null) || rc=$?
+    [[ ${rc} == 1 && ${out} == *'This script is for Debian'* ]] \
+      || fail "--check on a non-Debian host was not refused (rc ${rc}: ${out})"
+    [[ ! -s ${CALLS} ]] || fail "the refused run invoked: $(tr '\n' ';' <"${CALLS}")"
+  fi
+}
+
+test_profile_selection() {
+  local arch profile guest out pkgs flatpaks services repos tools files jm2 item
+  for arch in x86_64 aarch64; do
+    for guest in none crostini android; do
+      for profile in core full; do
+        [[ ${guest} == none || ${profile} == core ]] || continue
+        out=$(run_script "${arch}" --profile "${profile}" --guest "${guest}" --dry-run)
+        pkgs=$(plan_section 'apt-get install' "${out}")
+        flatpaks=$(plan_section 'flatpaks' "${out}")
+        services=$(plan_section 'services:' "${out}")
+        repos=$(plan_section 'vendor apt repositories' "${out}")
+        tools=$(plan_section 'native vendor tools' "${out}")
+        files=$(plan_section 'managed files' "${out}")
+        jm2=$(plan_section 'jm2 release packages' "${out}")
+        local id="${arch}/${guest}/${profile}"
+        [[ -n ${pkgs} && -n ${flatpaks} && -n ${repos} && -n ${tools} && -n ${files} ]] \
+          || fail "${id}: dry-run plan sections are empty"
+
+        # Rust comes from rustup only; Lutris is retired everywhere.
+        for item in rustc cargo rust-clippy rustfmt rust-analyzer lutris; do
+          ! has_line "${item}" "${pkgs}" || fail "${id}: requests ${item}"
+        done
+        has_line rustup "${pkgs}" || fail "${id}: omits the rustup package"
+        [[ ${out} == *'purge Lutris'* ]] || fail "${id}: plan does not announce the Lutris purge"
+
+        # The developer surface and the browsers, in every environment.
+        for item in chromium google-chrome-stable code crush gh powershell sing-box clang \
+            libclang-dev freerdp3-dev libwinpr3-dev libsecret-1-dev ffmpeg libavcodec-dev \
+            golang-go nodejs flatpak libfuse2t64 build-essential unattended-upgrades \
+            transmission-cli locales; do
+          has_line "${item}" "${pkgs}" || fail "${id}: omits core package ${item}"
+        done
+        for item in vscode google-chrome charm sing-box github-cli microsoft-prod wazuh; do
+          grep -q "^${item} (" <<<"${repos}" || fail "${id}: omits repository ${item}"
+        done
+        for item in antigravity agy claude codex zed uv speedtest tributary balun \
+            switchworks crossdock carryout transom; do
+          has_line "${item}" "${tools}" || fail "${id}: omits tool ${item}"
+        done
+        for item in tributary balun switchworks crossdock carryout; do
+          grep -q "^${item}-$( [[ ${arch} == x86_64 ]] && echo amd64 || echo arm64)\.deb " <<<"${jm2}" \
+            || fail "${id}: omits the ${item} release package"
+        done
+        grep -q "^transom-linux-${arch}\.flatpak " <<<"${jm2}" \
+          || fail "${id}: omits the Transom Flatpak bundle"
+        ! has_line transom "${pkgs}" || fail "${id}: installs Transom's .deb (needs newer FreeRDP/FFmpeg)"
+        ! grep -Fq wazuh-agent <<<"${pkgs}" \
+          || fail "${id}: wazuh-agent must install (and be held) in its own step"
+        for item in bashrc vimrc etc/bash.bashrc etc/locale.conf etc/sysctl.d/99-inotify.conf \
+            etc/default/google-chrome etc/apt/apt.conf.d/52-workstation-unattended-upgrades \
+            etc/apt/sources.list.d/workstation-vscode.sources; do
+          grep -Fq "files/${item} -> " <<<"${files}" || fail "${id}: managed files omit ${item}"
+        done
+        if [[ ${arch} == x86_64 ]]; then
+          has_line com.google.AndroidStudio "${flatpaks}" || fail "${id}: omits Android Studio"
+        else
+          ! has_line com.google.AndroidStudio "${flatpaks}" || fail "${id}: Android Studio on arm64"
+        fi
+
+        if [[ ${guest} == none ]]; then
+          [[ ${out} != *GUEST:* ]] || fail "${id}: bare metal planned as a guest"
+          for item in gnome-core gdm3 clamav-daemon firewalld auditd aide rasdaemon \
+              cockpit cockpit-files/trixie-backports gnome-shell-extension-freon \
+              gnome-shell-extension-desktop-icons-ng ptyxis lm-sensors network-manager \
+              systemd-zram-generator firmware-sof-signed; do
+            [[ ${item} == gdm3 ]] && continue
+            has_line "${item}" "${pkgs}" || fail "${id}: omits metal package ${item}"
+          done
+          for item in ssh.service cron.service chrony.service gdm.service rasdaemon.service; do
+            has_line "${item}" "${services}" || fail "${id}: does not enable ${item}"
+          done
+          for item in etc/aide.conf etc/audit/rules.d/50-workstation.rules \
+              etc/firewalld/zones/workstation.xml etc/dconf/db/local.d/10-shell-debian \
+              etc/apparmor.d/local/usr.sbin.clamd etc/apt/apt.conf.d/53-workstation-auto-reboot \
+              etc/systemd/system/clamav-media-scan.service.d/50-debian-workstation.conf; do
+            grep -Fq "files/${item} -> " <<<"${files}" || fail "${id}: managed files omit ${item}"
+          done
+          grep -Fq 'files/etc/aide.conf -> /etc/aide/aide.conf' <<<"${files}" \
+            || fail "${id}: AIDE config is not Debian's /etc/aide/aide.conf"
+          grep -Fq 'files/etc/dconf/db/local.d/10-shell-debian -> /etc/dconf/db/local.d/10-shell' <<<"${files}" \
+            || fail "${id}: the Debian dock keyfile is not installed as 10-shell"
+          [[ ${out} == *'debian.sources rendered for trixie'* ]] || fail "${id}: omits debian.sources"
+          grep -A1 'workstation-lan source zone' <<<"${out}" \
+            | grep -Fq 'ssh cockpit rdp ipp-client mdns iperf3' \
+            || fail "${id}: core LAN services are wrong"
+          [[ ${out} == *'rebooting when one needs it'* ]] || fail "${id}: metal without automatic reboots"
+        else
+          [[ ${out} == *'GUEST: the host owns'* ]] || fail "${id}: guest not announced"
+          [[ -z ${services} ]] || fail "${id}: a guest enables services: ${services}"
+          for item in gnome-core clamav-daemon firewalld auditd aide rasdaemon cockpit \
+              network-manager systemd-zram-generator firmware-sof-signed qemu-user-binfmt \
+              plexmediaserver steam-installer; do
+            ! has_line "${item}" "${pkgs}" || fail "${id}: a guest installs ${item}"
+          done
+          for item in /etc/firewalld/ /etc/dconf/ /etc/aide/ /etc/audit/ zram-generator \
+              53-workstation-auto-reboot clamav; do
+            ! grep -Fq -- "${item}" <<<"${files}" || fail "${id}: a guest manages ${item}"
+          done
+          [[ ${out} == *'left as the guest image ships them'* ]] || fail "${id}: a guest touches Debian's sources"
+          [[ ${out} != *workstation-lan* ]] || fail "${id}: a guest plans firewalld"
+          [[ ${out} == *'no automatic reboot in a guest'* ]] || fail "${id}: a guest reboots itself"
+        fi
+
+        if [[ ${profile} == full ]]; then
+          for item in plexmediaserver rhythmbox brasero transmission-daemon; do
+            has_line "${item}" "${pkgs}" || fail "${id}: omits full package ${item}"
+          done
+          grep -q '^plex (' <<<"${repos}" || fail "${id}: omits the Plex repository"
+          for item in navidrome owntone; do
+            has_line "${item}" "${tools}" || fail "${id}: omits ${item}"
+          done
+          for item in io.jor.bugdom io.jor.mightymike io.jor.ottomatic; do
+            has_line "${item}" "${flatpaks}" || fail "${id}: omits ${item}"
+          done
+          has_line plexmediaserver.service "${services}" || fail "${id}: does not enable Plex"
+          if [[ ${arch} == x86_64 ]]; then
+            for item in steam-installer mesa-vulkan-drivers:i386 libvulkan1:i386 wine; do
+              has_line "${item}" "${pkgs}" || fail "${id}: omits ${item}"
+            done
+            [[ ${out} == *'dpkg --add-architecture i386'* ]] || fail "${id}: no i386 architecture"
+          else
+            ! grep -Eq ':i386$|^steam-installer$' <<<"${pkgs}" || fail "${id}: Steam/i386 on arm64"
+            [[ ${out} != *'add-architecture i386'* ]] || fail "${id}: i386 on arm64"
+          fi
+        else
+          for item in plexmediaserver steam-installer rhythmbox; do
+            ! has_line "${item}" "${pkgs}" || fail "${id}: core installs ${item}"
+          done
+          ! grep -q '^plex (' <<<"${repos}" || fail "${id}: core adds the Plex repository"
+          ! has_line navidrome "${tools}" || fail "${id}: core installs Navidrome"
+        fi
+      done
+    done
+  done
+}
+
+# Every managed file has an apply-time put_file; the vendor sources files and
+# firewalld services are installed in loops over the same lists.
+test_managed_files_are_applied() (
+  load_helpers
+  local seen='' entry src dst flag profile arch guest
+  for arch in x86_64 aarch64; do
+    for guest in metal crostini; do
+      for profile in core full; do
+        [[ ${guest} == metal || ${profile} == core ]] || continue
+# shellcheck disable=SC2034  # consumed by the sourced select_profile
+        PROFILE=${profile} ARCH=${arch} ENVIRONMENT=${guest}
+# shellcheck disable=SC2034  # consumed by the sourced select_profile
+        [[ ${arch} == x86_64 ]] && IS_AMD64=1 || IS_AMD64=0
+# shellcheck disable=SC2034  # consumed by the sourced select_profile
+        [[ ${guest} == metal ]] && IS_GUEST=0 || IS_GUEST=1
+        select_profile
+        for entry in "${MANAGED_FILES[@]}"; do
+          grep -Fxq -- "${entry}" <<<"${seen}" && continue
+          seen+="${entry}"$'\n'
+          src=${entry%%|*}
+          dst=${entry#*|}
+          [[ -f ${REPO_ROOT}/files/${src} ]] || fail "managed file files/${src} does not exist"
+          case ${src} in
+            etc/apt/sources.list.d/workstation-*.sources|etc/firewalld/services/*.xml) continue ;;
+          esac
+          flag='-s '
+          [[ ${dst} == "${HOME}"/* ]] && flag=''
+          dst=${dst/#"${HOME}"/'"${HOME}'}
+          [[ ${dst} == '"${HOME}'* ]] && dst+='"'
+          awk -v want="put_file ${flag}\"\${FILES}/${src}\" ${dst}" '
+            {
+              if (sub(/\\$/, "")) { joined = joined $0; next }
+              line = joined $0; joined = ""
+              sub(/^ +/, "", line)
+              gsub(/  +/, " ", line)
+              gsub(/"\$\{AIDE_CONF\}"/, "/etc/aide/aide.conf", line)
+              if (line == want || line == (want " 0755")) found = 1
+            }
+            END { exit !found }
+          ' "${SCRIPT}" || fail "managed file ${src} has no matching apply-time put_file"
+        done
+      done
+    done
+  done
+  grep -Fq 'put_file -s "${FILES}/etc/apt/sources.list.d/workstation-${repo}.sources" \' "${SCRIPT}" \
+    && grep -Fq 'for repo in "${SELECTED_REPOS[@]}"; do' "${SCRIPT}" \
+    || fail 'the vendor sources files are not installed per selected repository'
+  grep -Fq 'put_file -s "${FILES}/etc/firewalld/services/${service}.xml" "/etc/firewalld/services/${service}.xml"' "${SCRIPT}" \
+    && grep -Fq 'for service in "${FIREWALLD_SERVICE_FILES[@]}"; do' "${SCRIPT}" \
+    || fail 'the firewalld service files are not installed in a loop'
+)
+
+test_dry_run_is_offline() {
+  : >"${CALLS}"
+  run_script aarch64 --profile full --guest none --dry-run >/dev/null
+  run_script x86_64 --profile full --guest none --dry-run --no-upgrade >/dev/null
+  run_script x86_64 --guest crostini --dry-run >/dev/null
+  run_script aarch64 --guest android --dry-run >/dev/null
+  run_script x86_64 --dry-run >/dev/null
+  [[ ! -s ${CALLS} ]] || fail "dry-run invoked external commands: $(tr '\n' ';' <"${CALLS}")"
+  [[ ! -e ${FAKE_HOME} ]] || fail 'dry-run wrote under HOME'
+}
+
+# The guest markers: ChromeOS (penguin or Baguette) and the Android Terminal
+# (AVF, also Googlebook OS), against fake roots.
+test_environment_detection() (
+  load_helpers
+  local root=${TEST_ROOT}/env
+  mk() { rm -rf -- "${root}"; mkdir -p "${root}/etc/apt/sources.list.d" "${root}/var/lib/dpkg/info" "${root}/etc/systemd/system"; }
+  mk; [[ $(detect_environment "${root}") == metal ]] || fail 'an empty root is not metal'
+  mk; mkdir -p "${root}/opt/google/cros-containers"
+  [[ $(detect_environment "${root}") == crostini ]] || fail 'cros-containers is not crostini'
+  mk; : >"${root}/etc/apt/sources.list.d/cros.list"
+  [[ $(detect_environment "${root}") == crostini ]] || fail 'cros.list is not crostini'
+  mk; : >"${root}/var/lib/dpkg/info/cros-garcon.list"
+  [[ $(detect_environment "${root}") == crostini ]] || fail 'cros-garcon is not crostini'
+  mk; printf 'root:x:0:0::/root:/bin/bash\ndroid:x:1000:1000::/home/droid:/bin/bash\n' >"${root}/etc/passwd"
+  [[ $(detect_environment "${root}") == metal ]] || fail 'a droid user alone is a guest'
+  : >"${root}/var/lib/dpkg/info/forwarder-guest.list"
+  [[ $(detect_environment "${root}") == android ]] || fail 'droid + forwarder-guest is not android'
+  rm -f "${root}/var/lib/dpkg/info/forwarder-guest.list"
+  : >"${root}/var/lib/dpkg/info/storage-balloon-agent:arm64.list"
+  [[ $(detect_environment "${root}") == android ]] || fail 'an arch-qualified AVF package is not android'
+  rm -f "${root}"/var/lib/dpkg/info/*
+  : >"${root}/etc/systemd/system/ttyd.service"
+  [[ $(detect_environment "${root}") == metal ]] || fail 'ttyd alone is android'
+  : >"${root}/etc/systemd/system/virtiofs.service"
+  [[ $(detect_environment "${root}") == android ]] || fail 'droid + ttyd + virtiofs is not android'
+  # The --guest override wins over detection.
+# shellcheck disable=SC2034  # read by the sourced resolve_environment
+  GUEST=none
+  resolve_environment
+  [[ ${ENVIRONMENT} == metal && ${IS_GUEST} == 0 ]] || fail '--guest none is not metal'
+# shellcheck disable=SC2034  # read by the sourced resolve_environment
+  GUEST=android
+  resolve_environment
+  [[ ${ENVIRONMENT} == android && ${IS_GUEST} == 1 ]] || fail '--guest android is not a guest'
+)
+
+# Debian 13+ only: bookworm (Debian 12, which older ChromeOS containers and
+# Android Terminal images run), testing/unstable and other distributions are
+# refused with the reason.
+test_release_gate() (
+  load_helpers
+  local f=${TEST_ROOT}/os-release
+  printf 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n' >"${f}"
+  read_os_release "${f}"
+  [[ ${OS_ID} == debian && ${OS_VERSION_ID} == 13 && ${OS_CODENAME} == trixie ]] || fail 'os-release parse'
+  [[ -z $(debian_release_problem) ]] || fail "trixie refused: $(debian_release_problem)"
+  printf "ID='debian'\nVERSION_ID='14'\nVERSION_CODENAME=forky\n" >"${f}"
+  read_os_release "${f}"
+  [[ -z $(debian_release_problem) ]] || fail 'Debian 14 refused'
+  printf 'ID=debian\nVERSION_ID="12"\nVERSION_CODENAME=bookworm\n' >"${f}"
+  read_os_release "${f}"
+  [[ $(debian_release_problem) == *'Debian 12 (bookworm) is too old'*'ChromeOS 147'* ]] \
+    || fail "bookworm message: $(debian_release_problem)"
+  printf 'ID=debian\nVERSION_CODENAME=forky\n' >"${f}"
+  read_os_release "${f}"
+  [[ $(debian_release_problem) == *'testing or unstable'* ]] || fail 'testing accepted'
+  printf 'ID=ubuntu\nVERSION_ID="24.04"\nID_LIKE=debian\n' >"${f}"
+  read_os_release "${f}"
+  [[ $(debian_release_problem) == *'This script is for Debian'*ubuntu* ]] || fail 'Ubuntu accepted'
+  # The file is parsed, never sourced.
+  printf 'ID=debian\nVERSION_ID=13\n$(touch %s)\n' "${TEST_ROOT}/sourced" >"${f}"
+  read_os_release "${f}"
+  [[ ! -e ${TEST_ROOT}/sourced ]] || fail 'os-release was executed'
+)
+
+# A fake dpkg database for the apt helpers: one "<package> <status-want>"
+# line per installed package.
+fake_dpkg() {
+  DPKG_DB=$1
+  dpkg-query() {
+    local format='' pkg
+    while (( $# )); do
+      case $1 in
+        -W) ;;
+        -f=*) format=${1#-f=} ;;
+        -f) format=$2; shift ;;
+        --) ;;
+        *) pkg=$1 ;;
+      esac
+      shift
+    done
+    grep -q "^${pkg} " "${DPKG_DB}" || return 1
+    case ${format} in
+      *Status-Abbrev*)
+        awk -v p="${pkg}" '$1 == p { print ($2 == "hold" ? "hi " : "ii ") }' "${DPKG_DB}" ;;
+      *Status-Want*) awk -v p="${pkg}" '$1 == p { printf "%s", $2 }' "${DPKG_DB}" ;;
+      *Version*) printf '1.0-1' ;;
+    esac
+  }
+}
+
+# Lutris is retired: an installed package is purged once (only the package;
+# nothing in the home directory) and reported as drift by --check.
+test_lutris_retirement() (
+  load_helpers
+  local db=${TEST_ROOT}/dpkg-lutris log=${TEST_ROOT}/lutris-calls
+  printf 'lutris install\n' >"${db}"
+  : >"${log}"
+  fake_dpkg "${db}"
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    [[ " $* " == *' purge lutris '* ]] && : >"${db}"
+    return 0
+  }
+  purge_lutris_debian >/dev/null
+  grep -Eq '^env DEBIAN_FRONTEND=noninteractive .*apt-get -y .*--force-confold purge lutris$' "${log}" \
+    || fail "unexpected Lutris purge: $(cat "${log}")"
+  : >"${log}"
+  purge_lutris_debian >/dev/null
+  [[ ! -s ${log} ]] || fail 'Lutris purge ran again with Lutris absent'
+  printf 'lutris install\n' >"${db}"
+  sudo() { :; }
+  if (purge_lutris_debian) >/dev/null 2>&1; then
+    fail 'a purge that left Lutris installed did not fail'
+  fi
+  grep -Fq 'package lutris: installed (Lutris is retired)' <<<"$(declare -f check_state)" \
+    || fail '--check does not report an installed Lutris'
+)
+
+# Debian's rustup Conflicts with the distro toolchain: one transaction swaps
+# whichever toolchain packages are installed for rustup, and only once.
+test_distro_rust_replacement() (
+  load_helpers
+  local db=${TEST_ROOT}/dpkg-rust log=${TEST_ROOT}/rust-calls
+  printf 'rustc install\ncargo install\nrust-src install\n' >"${db}"
+  : >"${log}"
+  fake_dpkg "${db}"
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    printf 'rustup install\n' >"${db}"
+  }
+  replace_distro_rust >/dev/null
+  grep -Eq 'apt-get -y .* install --purge rustup rustc- cargo- rust-src-$' "${log}" \
+    || fail "unexpected Rust transaction: $(cat "${log}")"
+  : >"${log}"
+  replace_distro_rust >/dev/null
+  [[ ! -s ${log} ]] || fail 'the Rust swap ran again with no distro Rust installed'
+)
+
+# Vendor sources: other files naming a managed repository are found (one-line
+# and deb822, any trailing slash or option block), removed when that is all
+# they configure, and refused when mixed; ChromeOS's cros.list, disabled
+# stanzas and this script's own files are left alone.
+test_apt_sources() (
+  load_helpers
+  local root=${TEST_ROOT}/apt d out
+  d=${root}/etc/apt/sources.list.d
+  mkdir -p "${d}"
+  printf '# comment\ndeb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main\n' \
+    >"${d}/google-chrome.list"
+  printf 'Types: deb\nURIs: https://packages.microsoft.com/repos/code/\nSuites: stable\nComponents: main\nSigned-By: /usr/share/keyrings/microsoft.gpg\n' \
+    >"${d}/vscode.sources"
+  printf 'deb https://repo.charm.sh/apt/ * *\ndeb https://download.docker.com/linux/debian trixie stable\n' \
+    >"${d}/mixed.list"
+  printf 'Types: deb\nURIs: https://deb.sagernet.org/\nSuites: *\nComponents: *\nEnabled: no\n' \
+    >"${d}/disabled.sources"
+  printf 'deb https://storage.googleapis.com/cros-packages/147 trixie main\ndeb https://packages.wazuh.com/4.x/apt/ stable main\n' \
+    >"${d}/cros.list"
+  cp -- "${REPO_ROOT}/files/etc/apt/sources.list.d/workstation-vscode.sources" "${d}/"
+  printf 'deb http://deb.debian.org/debian trixie main\ndeb https://cli.github.com/packages stable main\n' \
+    >"${root}/etc/apt/sources.list"
+  [[ $(apt_source_uris "${d}/google-chrome.list") == 'https://dl.google.com/linux/chrome/deb/' ]] \
+    || fail "one-line URI: $(apt_source_uris "${d}/google-chrome.list")"
+  [[ -z $(apt_source_uris "${d}/disabled.sources") ]] || fail 'a disabled stanza is active'
+  out=$(apt_source_duplicates "${root}" | LC_ALL=C sort)
+  [[ ${out} == "$(printf 'mixed %s\nmixed %s\nremove %s\nremove %s' \
+      "${root}/etc/apt/sources.list" "${d}/mixed.list" "${d}/google-chrome.list" "${d}/vscode.sources" | LC_ALL=C sort)" ]] \
+    || fail "duplicates: ${out}"
+  # Every shipped sources file matches its APT_REPOS entry and the pattern.
+  for entry in "${APT_REPOS[@]}"; do
+    local name=${entry%%|*} file
+    file=${REPO_ROOT}/files/etc/apt/sources.list.d/workstation-${name}.sources
+    [[ -f ${file} ]] || fail "no sources file for ${name}"
+    grep -Fxq "Signed-By: ${APT_KEYRING_DIR}/$(apt_repo_field "${name}" 2)" "${file}" \
+      || fail "${file##*/}: Signed-By is not $(apt_repo_field "${name}" 2)"
+    [[ $(apt_source_uris "${file}") =~ ${MANAGED_APT_URI_RE} ]] \
+      || fail "${file##*/}: URI is not covered by MANAGED_APT_URI_RE"
+    grep -Fxq 'Architectures: amd64 arm64' "${file}" \
+      || fail "${file##*/}: must name amd64 arm64 (no i386 index once Steam adds i386)"
+  done
+  # Bare metal's Debian sources.
+  out=$(render_debian_sources trixie)
+  grep -Fxq 'Suites: trixie trixie-updates trixie-backports' <<<"${out}" || fail 'debian.sources suites'
+  grep -Fxq 'Suites: trixie-security' <<<"${out}" || fail 'debian.sources security suite'
+  grep -Fxq 'Components: main contrib non-free non-free-firmware' <<<"${out}" || fail 'debian.sources components'
+  cat >"${root}/sources.list" <<'LIST'
+#deb cdrom:[Debian GNU/Linux 13.2.0 _Trixie_ - Official amd64 NETINST]/ trixie main
+deb cdrom:[Debian GNU/Linux 13.2.0 _Trixie_ - Official amd64 NETINST]/ trixie main
+deb http://deb.debian.org/debian/ trixie main non-free-firmware
+deb-src http://deb.debian.org/debian/ trixie main
+deb [arch=amd64] http://security.debian.org/debian-security trixie-security main
+deb https://download.docker.com/linux/debian trixie stable
+LIST
+  debian_list_active "${root}/sources.list" || fail 'active Debian entries not found'
+  render_debian_list "${root}/sources.list" >"${root}/sources.list.new"
+  ! debian_list_active "${root}/sources.list.new" || fail 'Debian entries left active'
+  [[ $(grep -c '^# disabled by setup-debian-workstation.sh' "${root}/sources.list.new") == 4 ]] \
+    || fail "wrong entries disabled: $(cat "${root}/sources.list.new")"
+  grep -Fxq 'deb https://download.docker.com/linux/debian trixie stable' "${root}/sources.list.new" \
+    || fail 'a third-party entry was disabled'
+)
+
+# Repository keys: a key file must hold exactly the pinned primary keys.
+test_apt_key_pins() (
+  load_helpers
+  command -v gpg >/dev/null || { printf 'SKIP apt key pins (gpg not installed)\n'; exit 0; }
+  local home=${TEST_ROOT}/gnupg a b
+  install -d -m 0700 "${home}"
+  for name in a b; do
+    GNUPGHOME=${home} gpg --batch --quiet --passphrase '' --pinentry-mode loopback \
+      --quick-gen-key "test-${name}@example.invalid" ed25519 sign never 2>/dev/null
+  done
+  a=$(GNUPGHOME=${home} gpg --batch --with-colons --list-keys test-a@example.invalid 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')
+  b=$(GNUPGHOME=${home} gpg --batch --with-colons --list-keys test-b@example.invalid 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')
+  GNUPGHOME=${home} gpg --batch --armor --export test-a@example.invalid >"${TEST_ROOT}/a.asc"
+  GNUPGHOME=${home} gpg --batch --export test-a@example.invalid test-b@example.invalid >"${TEST_ROOT}/ab.gpg"
+  apt_key_matches "${TEST_ROOT}/a.asc" "${a}" || fail 'the pinned key was rejected'
+  ! apt_key_matches "${TEST_ROOT}/a.asc" "${b}" || fail 'another key was accepted'
+  ! apt_key_matches "${TEST_ROOT}/ab.gpg" "${a}" || fail 'an extra primary key was accepted'
+  apt_key_matches "${TEST_ROOT}/ab.gpg" "${b} ${a}" || fail 'two pinned keys (any order) were rejected'
+  ! apt_key_matches "${TEST_ROOT}/missing.asc" "${a}" || fail 'a missing key file was accepted'
+)
+
+# install_release_deb: the release digest gates the install; a current or
+# newer install, or --no-upgrade with one installed, downloads nothing.
+test_install_release_deb() (
+  load_helpers
+  local db=${TEST_ROOT}/dpkg-jm2 log=${TEST_ROOT}/jm2-calls payload=${TEST_ROOT}/payload.deb
+  printf 'not really a deb\n' >"${payload}"
+  : >"${db}"
+  : >"${log}"
+  fake_dpkg "${db}"
+# shellcheck disable=SC2034  # read by the sourced install_release_deb
+  WORK_DIR=${TEST_ROOT}/work DEB_ARCH=arm64 NO_UPGRADE=0
+  mkdir -p "${WORK_DIR}"
+  resolve_github_release_asset() {
+    printf 'resolve %s %s\n' "$1" "$3" >>"${log}"
+# shellcheck disable=SC2034  # read by the sourced install_release_deb
+    RESOLVED_VERSION=0.7.6 RESOLVED_URL=https://github.com/$1/releases/download/v0.7.6/$3
+# shellcheck disable=SC2034  # read by the sourced install_release_deb
+    RESOLVED_SHA256=${EXPECTED_SHA}
+  }
+  curl() {
+    local out=''
+    printf 'curl %s\n' "${*: -1}" >>"${log}"
+    while (( $# )); do [[ $1 == -o ]] && out=$2; shift; done
+    cp -- "${payload}" "${out}"
+  }
+  sudo() { printf 'sudo %s\n' "$*" >>"${log}"; printf 'tributary install\n' >"${db}"; }
+  EXPECTED_SHA=0000000000000000000000000000000000000000000000000000000000000000
+  if (install_release_deb jm2/tributary tributary) >/dev/null 2>&1; then
+    fail 'a checksum mismatch was installed'
+  fi
+  ! grep -q '^sudo ' "${log}" || fail 'apt ran after a checksum mismatch'
+  grep -Fxq 'resolve jm2/tributary tributary-arm64.deb' "${log}" || fail "asset name: $(cat "${log}")"
+  : >"${log}"
+  EXPECTED_SHA=$(sha256sum -- "${payload}" | cut -d' ' -f1)
+  install_release_deb jm2/tributary tributary >/dev/null
+  grep -Eq '^sudo env .*apt-get .*-o APT::Sandbox::User=root install .*/tributary-arm64\.deb$' "${log}" \
+    || fail "verified package not installed through apt: $(cat "${log}")"
+  # Installed at 1.0 (newer than 0.7.6): nothing downloaded.
+  : >"${log}"
+  install_release_deb jm2/tributary tributary >/dev/null
+  ! grep -q '^curl ' "${log}" || fail 'a newer installed version was replaced'
+  : >"${log}"
+# shellcheck disable=SC2034  # read by the sourced install_release_deb
+  NO_UPGRADE=1
+  install_release_deb jm2/tributary tributary >/dev/null
+  [[ ! -s ${log} ]] || fail "--no-upgrade resolved or downloaded: $(cat "${log}")"
+)
+
+# Debian ships firmware uncompressed: a dpkg-owned plain file is the
+# distro's, never removed or replaced, and current for --check.
+test_rtl_firmware_dpkg_owned() (
+  load_helpers
+  local root=${TEST_ROOT}/rtl-debian log=${TEST_ROOT}/rtl-calls entry
+  mkdir -p "${root}/fw"
+# shellcheck disable=SC2034  # read by the sourced firmware helpers
+  RTL_USB_FW_DIR=${root}/fw
+  : >"${log}"
+  sudo() { printf '%s\n' "$*" >>"${log}"; "$@"; }
+# shellcheck disable=SC2034  # read by the sourced apply_rtl_usb_firmware
+  put_file() { printf 'put_file %s\n' "$*" >>"${log}"; PUT_FILE_CHANGED=1; }
+  note() { :; }
+  for entry in "${RTL_USB_FW[@]}"; do
+    cp -- "${FILES}/usr/lib/firmware/rtl_nic/${entry%%|*}" "${root}/fw/"
+  done
+  dpkg-query() { [[ $1 == -S ]]; }
+  apply_rtl_usb_firmware
+  (( RTL_USB_FW_CHANGED == 0 )) && [[ ! -s ${log} ]] || fail "a packaged copy was touched: $(cat "${log}")"
+  for entry in "${RTL_USB_FW[@]}"; do
+    [[ -f ${root}/fw/${entry%%|*} ]] || fail "${entry%%|*}: a packaged copy was removed"
+    rtl_usb_fw_current "${entry%%|*}" "${entry#*|}" || fail "${entry%%|*}: a packaged copy is drift"
+  done
+  # Not owned by a package: ours, kept current by put_file.
+  dpkg-query() { return 1; }
+  rtl_usb_fw_current rtl8157-1.fw "${RTL_USB_FW[0]#*|}" || fail 'our own copy is drift'
+)
+
+# check_state in a guest reports only what a guest manages.
+test_check_guest_scope() (
+  load_helpers
+  # shellcheck source=files/usr/local/libexec/freon-sensors
+  source "${REPO_ROOT}/files/usr/local/libexec/freon-sensors"
+  local out
+  for command_name in sudo systemctl flatpak dpkg dpkg-query dpkg-divert gio gsettings sensors locale getent; do
+    eval "${command_name}() { return 1; }"
+  done
+# shellcheck disable=SC2034  # read by the sourced check_state
+  HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 PROFILE=core
+  select_profile
+  out=$(check_state) && fail 'a bare system reported converged'
+  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB'; do
+    ! grep -Fq -- "${item}" <<<"${out}" || fail "a guest check reports ${item}"
+  done
+  for item in 'package google-chrome-stable' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
+      'unit apt-daily-upgrade.timer' 'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
+    grep -Fq -- "${item}" <<<"${out}" || fail "a guest check omits ${item}"
+  done
+# shellcheck disable=SC2034  # read by the sourced check_state
+  ENVIRONMENT=metal IS_GUEST=0
+  select_profile
+  out=$(check_state) && fail 'a bare system reported converged'
+  for item in 'file /etc/clamav/clamd.conf' 'workstation-lan.xml' 'unit gdm.service' \
+      'file /etc/apt/sources.list.d/debian.sources' 'Realtek USB firmware' 'file /etc/aide/aide.conf'; do
+    grep -Fq -- "${item}" <<<"${out}" || fail "a metal check omits ${item}"
+  done
+)
+
+# The Wazuh agent is held: --check reports an unheld agent as drift.
+test_wazuh_hold() (
+  load_helpers
+  local db=${TEST_ROOT}/dpkg-wazuh out
+  fake_dpkg "${db}"
+  systemctl() { return 1; }
+# shellcheck disable=SC2034  # read by the sourced check_wazuh_state
+  WAZUH_MANAGER=
+  printf 'wazuh-agent hold\n' >"${db}"
+  deb_installed wazuh-agent || fail 'a held package is not installed'
+  [[ $(deb_version wazuh-agent) == 1.0-1 ]] || fail 'a held package has no version'
+  out=$(check_wazuh_state)
+  grep -Fq 'CURRENT  package wazuh-agent (held)' <<<"${out}" || fail "held agent: ${out}"
+  printf 'wazuh-agent install\n' >"${db}"
+  out=$(check_wazuh_state)
+  grep -Fq 'DRIFT    package wazuh-agent: not held' <<<"${out}" || fail "unheld agent: ${out}"
+  grep -Fq 'sudo apt-mark hold wazuh-agent' "${SCRIPT}" || fail 'apply never holds the agent'
+)
+
+# Debian's firewalld polkit policy (the server one) refuses even read-only
+# queries to a non-root caller: an unprivileged query reads as empty, which
+# would skip the stock-zone migration or fail the policy check.
+test_firewall_queries_use_sudo() {
+  local unprivileged
+  unprivileged=$(grep -nE 'firewall-cmd' "${SCRIPT}" | grep -vE '^[0-9]+:[[:space:]]*#' \
+    | grep -vE 'sudo firewall-cmd' || true)
+  [[ -z ${unprivileged} ]] || fail "firewall-cmd without sudo: ${unprivileged}"
+}
+
+# The installers and renderers copied from the Fedora script must stay
+# identical to it (apart from the distribution's name), so the Fedora and
+# Antigravity suites' coverage of them carries over, and an edit to one copy
+# alone fails here.
+SHARED_WITH_FEDORA=(
+  is_supported_antigravity_desktop_version fetch_release_document
+  resolve_github_release_asset resolve_native_tool_releases
+  resolve_antigravity_desktop_release resolve_antigravity_cli_release
+  parse_antigravity_desktop_manifest antigravity_appimage_extract antigravity_appimage_version
+  ensure_antigravity_owner install_antigravity_desktop install_antigravity_icon
+  finish_antigravity_desktop install_antigravity_cli install_codex_cli install_claude_cli
+  install_zed reconcile_zed_entrypoints native_opencode_leftovers opencode_path_block
+  strip_opencode_path_lines remove_native_opencode
+  put_file ensure_symlink enable_unit flatpak_install rewrite_config_file
+  render_clamd_config clamav_db_missing bootstrap_clamav_db ensure_started_unit
+  render_lan_zone render_wazuh_config configure_wazuh_agent wazuh_service_action
+  disable_audit_task_never audit_rules_effective
+  render_owntone_config render_navidrome_config configure_media_servers
+  ensure_media_music_dir ensure_media_access check_media_state
+  strv_items strv_merge strv_print user_dconf_read swap_dock_aliases desktop_id_present
+  session_bus_reachable reconcile_user_gnome apply_freon_sensors freon_sensors_current
+  render_games_folder games_folder_children games_folder_current apply_games_folder
+  reconcile_user_games_folder rtl_usb_fw_is_ours
+  browser_default replaceable_browser default_browser_status browser_check_ready
+  reconcile_default_browser
+)
+
+dump_shared_functions() (
+  local script=$1
+  set --
+  # Fedora's URL constants expand %fedora before preflight.
+  rpm() { [[ ${1:-} == -E && ${2:-} == %fedora ]] && printf '44\n'; }
+  # shellcheck disable=SC1090
+  source <(sed '/^#--- Preflight/,$d' "${script}") >/dev/null 2>&1
+  declare -f "${SHARED_WITH_FEDORA[@]}" \
+    | sed -E 's/[Ff]edora|[Dd]ebian/DISTRO/g'
+)
+
+test_shared_with_fedora() {
+  local fedora debian fn
+  fedora=$(dump_shared_functions "${REPO_ROOT}/setup-fedora-workstation.sh") \
+    || fail 'a shared function is missing from the Fedora script'
+  debian=$(dump_shared_functions "${SCRIPT}") \
+    || fail 'a shared function is missing from the Debian script'
+  [[ ${fedora} == "${debian}" ]] && return 0
+  for fn in "${SHARED_WITH_FEDORA[@]}"; do
+    cmp -s <(awk -v f="${fn}" '$1 == f && $2 == "()" { on = 1 } on { print } on && $0 == "}" { exit }' <<<"${fedora}") \
+      <(awk -v f="${fn}" '$1 == f && $2 == "()" { on = 1 } on { print } on && $0 == "}" { exit }' <<<"${debian}") \
+      || fail "${fn} differs between the Fedora and Debian scripts"
+  done
+  fail 'the shared functions differ between the Fedora and Debian scripts'
+}
+
+# A helper copied from the Fedora or Arch script must come with everything it
+# calls: no command position in the Debian script names a function only those
+# scripts define.
+test_no_foreign_helpers() {
+  local defs_debian foreign fn
+  defs_debian=$(grep -oE '^[a-z_][a-z0-9_]*\(\)' "${SCRIPT}" | tr -d '()' | sort -u)
+  foreign=$(cat "${REPO_ROOT}/setup-fedora-workstation.sh" "${REPO_ROOT}/setup-arch-workstation.sh" \
+    | grep -oE '^[a-z_][a-z0-9_]*\(\)' | tr -d '()' | sort -u | comm -23 - <(printf '%s\n' "${defs_debian}"))
+  for fn in ${foreign}; do
+    ! grep -Eq "(^|[;&|(!{\`]|(^|[[:space:]])(then|do|else|if|elif|while|until))[[:space:]]*${fn}([[:space:]]|[;)]|$)" "${SCRIPT}" \
+      || fail "the Debian script calls ${fn}, which only the Fedora/Arch scripts define"
+  done
+}
+
+# --check compares root-only files (/etc/firewalld, /etc/audit) through
+# cached sudo; without it they are unverified, not drift. A file whose
+# directory the user can search is plainly current, drifted or missing.
+test_check_file_root_only() (
+  load_helpers
+  local root=${TEST_ROOT}/check-file out
+  mkdir -p "${root}/open" "${root}/locked"
+  printf 'want\n' >"${root}/src"
+  cp -- "${root}/src" "${root}/open/same"
+  printf 'other\n' >"${root}/open/differs"
+  cp -- "${root}/src" "${root}/locked/same"
+  printf 'other\n' >"${root}/locked/differs"
+  chmod 0000 "${root}/locked"
+  restore() { chmod 0755 "${root}/locked"; }
+  trap restore EXIT
+  sudo() {
+    local rc=0
+    [[ ${1:-} == -n ]] && shift
+    [[ ${SUDO_CACHED:-0} == 1 ]] || return 1
+    chmod 0755 "${root}/locked"
+    "$@" || rc=$?
+    chmod 0000 "${root}/locked"
+    return "${rc}"
+  }
+  SUDO_CACHED=0
+  out=$(check_file "${root}/src" "${root}/open/same"; check_file "${root}/src" "${root}/open/differs"
+    check_file "${root}/src" "${root}/open/missing"; check_file "${root}/src" "${root}/gone/dir/missing"
+    check_file "${root}/src" "${root}/locked/same")
+  [[ ${out} == "$(printf '%-8s %s\n' CURRENT "file ${root}/open/same" DRIFT "file ${root}/open/differs" \
+      DRIFT "file ${root}/open/missing" DRIFT "file ${root}/gone/dir/missing" \
+      NOTE "file ${root}/locked/same: unverified (root-only; run sudo -v first)")" ]] \
+    || fail "check_file without sudo: ${out}"
+  SUDO_CACHED=1
+  out=$(check_file <(printf 'want\n') "${root}/locked/same" rendered; check_file "${root}/src" "${root}/locked/differs"
+    check_file "${root}/src" "${root}/locked/missing")
+  [[ ${out} == "$(printf '%-8s %s\n' CURRENT rendered DRIFT "file ${root}/locked/differs" \
+      DRIFT "file ${root}/locked/missing")" ]] \
+    || fail "check_file with cached sudo: ${out}"
+)
+
+# Debian 13 relinks /etc/default/locale to ../locale.conf at every boot, so
+# the managed locale file is /etc/locale.conf and the link is checked.
+test_default_locale_link() (
+  load_helpers
+  local root=${TEST_ROOT}/locale
+  mkdir -p "${root}/etc/default"
+  printf 'LANG=C.UTF-8\n' >"${root}/etc/locale.conf"
+  DEFAULT_LOCALE_LINK=${root}/etc/default/locale
+  printf 'LANG=en_US.UTF-8\n' >"${DEFAULT_LOCALE_LINK}"
+  ! default_locale_linked || fail 'a regular /etc/default/locale counts as linked'
+  rm -f -- "${DEFAULT_LOCALE_LINK}"
+  ln -s ../locale.conf "${DEFAULT_LOCALE_LINK}"
+  default_locale_linked || fail "the tmpfiles link ../locale.conf is not recognized"
+  ln -sfn "${root}/etc/locale.conf" "${DEFAULT_LOCALE_LINK}"
+  default_locale_linked || fail 'an absolute link to locale.conf is not recognized'
+  ln -sfn ../elsewhere "${DEFAULT_LOCALE_LINK}"
+  ! default_locale_linked || fail 'a link elsewhere counts as linked'
+  grep -Fxq '    "etc/locale.conf|/etc/locale.conf"' "${SCRIPT}" \
+    || fail 'the managed locale file is not /etc/locale.conf'
+  ! grep -Eq 'put_file[^#]*/etc/default/locale' "${SCRIPT}" \
+    || fail 'a file is still written to /etc/default/locale (replaced by a link at boot)'
+)
+
+test_argument_parsing
+printf 'PASS argument parsing, refusals (games profiles, full in a guest, non-Debian)\n'
+test_profile_selection
+printf 'PASS profile x architecture x environment plans\n'
+test_managed_files_are_applied
+printf 'PASS every managed file has an apply-time put_file\n'
+test_dry_run_is_offline
+printf 'PASS dry-run is offline and writes nothing\n'
+test_environment_detection
+printf 'PASS ChromeOS and Android Terminal guest detection\n'
+test_release_gate
+printf 'PASS Debian 13+ release gate (bookworm, testing, other distributions refused)\n'
+test_lutris_retirement
+printf 'PASS Lutris purge\n'
+test_distro_rust_replacement
+printf 'PASS distro Rust swapped for rustup in one transaction\n'
+test_apt_sources
+printf 'PASS vendor sources: duplicates, shipped files, debian.sources, sources.list entries\n'
+test_apt_key_pins
+printf 'PASS repository key fingerprint pins\n'
+test_install_release_deb
+printf 'PASS jm2 release packages: digest gate, current and --no-upgrade skips\n'
+test_rtl_firmware_dpkg_owned
+printf 'PASS packaged Realtek firmware is left to dpkg\n'
+test_check_guest_scope
+printf 'PASS --check scope in a guest and on bare metal\n'
+test_wazuh_hold
+printf 'PASS Wazuh agent hold\n'
+test_shared_with_fedora
+printf 'PASS %s functions shared with the Fedora script are identical\n' "${#SHARED_WITH_FEDORA[@]}"
+test_no_foreign_helpers
+printf 'PASS no helper is called that only the Fedora/Arch scripts define\n'
+test_firewall_queries_use_sudo
+printf 'PASS every firewall-cmd call runs through sudo (server polkit policy)\n'
+test_check_file_root_only
+printf 'PASS --check reads root-only files through cached sudo (NOTE without it)\n'
+test_default_locale_link
+printf 'PASS /etc/locale.conf managed; /etc/default/locale kept as its link\n'

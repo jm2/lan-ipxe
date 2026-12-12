@@ -1,0 +1,9 @@
+# Wazuh's repository, installed by setup-debian-workstation.sh. The agent
+# must never be newer than its manager, so the script holds wazuh-agent
+# (apt-mark hold): neither apt-get upgrade nor unattended-upgrades moves it.
+Types: deb
+URIs: https://packages.wazuh.com/4.x/apt
+Suites: stable
+Components: main
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/wazuh.asc

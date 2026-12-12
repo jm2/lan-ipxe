@@ -1,0 +1,6 @@
+#!/bin/sh
+# OwnTone maintainer script, packaged by setup-debian-workstation.sh.
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl stop owntone.service || true
+fi

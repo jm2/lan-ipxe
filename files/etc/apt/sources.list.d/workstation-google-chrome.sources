@@ -1,0 +1,10 @@
+# Google Chrome, installed by setup-debian-workstation.sh. Chrome's postinst
+# would add its own google-chrome.sources; /etc/default/google-chrome
+# (repo_add_once="false") stops it, and the script removes a copy an earlier
+# manual install left behind.
+Types: deb
+URIs: https://dl.google.com/linux/chrome/deb
+Suites: stable
+Components: main
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/google-chrome.asc

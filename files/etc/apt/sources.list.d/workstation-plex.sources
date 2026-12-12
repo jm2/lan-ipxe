@@ -1,0 +1,8 @@
+# Plex Media Server, installed by setup-debian-workstation.sh (full profile,
+# bare metal). Plex publishes amd64 and arm64 packages.
+Types: deb
+URIs: https://repo.plex.tv/deb
+Suites: public
+Components: main
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/plex.asc

@@ -1,0 +1,8 @@
+# SagerNet's sing-box repository, installed by setup-debian-workstation.sh.
+# Like Charm's, its single distribution is literally named "*".
+Types: deb
+URIs: https://deb.sagernet.org
+Suites: *
+Components: *
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/sagernet.asc

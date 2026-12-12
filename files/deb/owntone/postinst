@@ -1,0 +1,14 @@
+#!/bin/sh
+# OwnTone maintainer script, packaged by setup-debian-workstation.sh.
+set -e
+if [ "$1" = configure ]; then
+  systemd-sysusers owntone.conf
+  chown owntone:owntone /var/lib/owntone /var/cache/owntone
+  chmod 0750 /var/lib/owntone /var/cache/owntone
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    # A new build replaces a running server's binary; enabling is the setup
+    # script's job, so a fresh install stays stopped until then.
+    systemctl try-restart owntone.service || true
+  fi
+fi

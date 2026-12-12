@@ -338,13 +338,13 @@ test_rtl_usb_firmware() (
   local entry name other out
   install -d "${root}/fw" "${root}/files/usr/lib/firmware/rtl_nic"
   # Every vendored blob is the pinned v2.22.1 build, pinned identically in
-  # both scripts, build_archiso.sh and the provenance README.
+  # every workstation script, build_archiso.sh and the provenance README.
   [[ ${RTL_USB_FW[*]%%|*} == 'rtl8157-1.fw rtl8159-1.fw rtl8159-2.fw' ]] || fail "firmware list: ${RTL_USB_FW[*]%%|*}"
   for entry in "${RTL_USB_FW[@]}"; do
     name=${entry%%|*}
     [[ $(sha256sum "${vendored}/${name}") == "${entry#*|} "* ]] || fail "${name}: SHA-256"
     grep -aFq "${name%.fw} v2.22.1 2026/06/03" "${vendored}/${name}" || fail "${name}: version string"
-    for other in setup-fedora-workstation.sh setup-arch-workstation.sh build_archiso.sh; do
+    for other in setup-fedora-workstation.sh setup-arch-workstation.sh setup-debian-workstation.sh build_archiso.sh; do
       grep -Fq "\"${entry}\"" "${REPO_ROOT}/${other}" || fail "${name} is not pinned the same in ${other}"
     done
     grep -Fq "${entry#*|}" "${vendored}/README.md" || fail "${name}: SHA-256 missing from the rtl_nic README"
@@ -589,7 +589,7 @@ test_default_browser_gio() (
   [[ $(browser_default x-scheme-handler/https) == brave-browser.desktop ]] || fail "replaced the user's own browser"
 )
 
-for script in setup-arch-workstation.sh setup-fedora-workstation.sh; do
+for script in setup-arch-workstation.sh setup-fedora-workstation.sh setup-debian-workstation.sh; do
   test_put_file "${script}"
   printf 'PASS %s put_file convergence and symlink repair\n' "${script}"
   test_put_file_failure "${script}"

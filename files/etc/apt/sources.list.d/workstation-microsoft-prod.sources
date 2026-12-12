@@ -1,0 +1,10 @@
+# Microsoft's Debian 13 production repository (PowerShell on amd64 and
+# arm64), installed by setup-debian-workstation.sh. Debian 13's packages
+# are kept on later releases too: PowerShell bundles its own .NET runtime.
+# This repository is signed with Microsoft's 2025 key, not the VS Code one.
+Types: deb
+URIs: https://packages.microsoft.com/debian/13/prod
+Suites: trixie
+Components: main
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/microsoft-2025.asc

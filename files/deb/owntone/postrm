@@ -1,0 +1,6 @@
+#!/bin/sh
+# OwnTone maintainer script, packaged by setup-debian-workstation.sh.
+set -e
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+fi

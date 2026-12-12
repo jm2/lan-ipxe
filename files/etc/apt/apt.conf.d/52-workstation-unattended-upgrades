@@ -1,0 +1,18 @@
+// Installed by setup-debian-workstation.sh: automatic updates in the spirit
+// of Fedora's dnf5-automatic (apply_updates = yes). apt-daily.timer refreshes
+// the package lists and apt-daily-upgrade.timer runs unattended-upgrades,
+// which installs every available update, not only Debian's security ones.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+
+// #clear drops the stock security-only list from 50unattended-upgrades.
+// "origin=*" covers every configured source (Debian, the vendor repositories,
+// and ChromeOS's cros-packages in a Crostini guest); the security archive is
+// named as well so it stays covered if the wildcard is ever narrowed. Held
+// packages (wazuh-agent) are never upgraded, and a package whose upgrade would
+// ask about a changed configuration file is skipped rather than forced.
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=*";
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};

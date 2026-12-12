@@ -1,0 +1,15 @@
+# Installed as /etc/dconf/db/local.d/10-shell by setup-debian-workstation.sh.
+# Dock entries whose .desktop file is absent are skipped. Games are not
+# pinned: the full profile adds an app-grid Games folder (30-games-folder)
+# that collects every launcher in the Game category. Debian packages the
+# AppIndicator extension under Ubuntu's UUID (ubuntu-appindicators@ubuntu.com)
+# and Desktop Icons NG itself, so neither comes from extensions.gnome.org.
+[org/gnome/shell]
+enabled-extensions=['apps-menu@gnome-shell-extensions.gcampax.github.com', 'places-menu@gnome-shell-extensions.gcampax.github.com', 'ubuntu-appindicators@ubuntu.com', 'dash-to-dock@micxgx.gmail.com', 'freon@UshakovVasilii_Github.yahoo.com', 'system-monitor@gnome-shell-extensions.gcampax.github.com', 'ding@rastersoft.com']
+favorite-apps=['google-chrome.desktop', 'chromium.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Ptyxis.desktop', 'org.gnome.TextEditor.desktop', 'com.microsoft.VSCode.desktop', 'antigravity.desktop', 'io.github.jm2.tributary.desktop', 'io.github.jm2.Balun.desktop', 'io.github.jm2.Transom.desktop', 'org.gnome.Software.desktop']
+
+# Debian's gnome-backgrounds ships the Adwaita wallpaper as JPEG, not the
+# JPEG XL that 00-workstation names; this file sorts after it and wins.
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/gnome/adwaita-l.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/gnome/adwaita-d.jpg'

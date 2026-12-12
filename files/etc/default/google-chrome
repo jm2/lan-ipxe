@@ -1,0 +1,6 @@
+# Installed by setup-debian-workstation.sh. Google Chrome's package scripts
+# read this file: repo_add_once="false" keeps them from writing their own
+# /etc/apt/sources.list.d/google-chrome.sources beside the managed
+# workstation-google-chrome.sources (two definitions of Chrome's repository
+# would be fetched twice).
+repo_add_once="false"

@@ -1,0 +1,7 @@
+# Installed by setup-debian-workstation.sh as the local addition to Debian's
+# clamd AppArmor profile, which allows reading home directories only.
+# clamav-media-scan passes clamd descriptors (clamdscan --fdpass) for files on
+# removable drives, which Debian's udisks2 mounts under /media/<user>, and
+# AppArmor checks a received descriptor against the receiving profile.
+/media/ r,
+/media/** r,

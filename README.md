@@ -352,7 +352,7 @@ them `-Profile`, `-Check`, `-DryRun`, `-NoUpgrade`):
   add-ons always land in the same profile, and the two profiles never install the same game.
   It does the same repository setup, source order, 20%-free rule (and `--keep-free`), firewall policy and Games
   folder as games. Windows estimates installed size as download size × 1.25.
-- `--profile games-repo` (all four): also a profile of its own. It does
+- `--profile games-repo` (all but Debian): also a profile of its own. It does
   only the games profile's setup: the game-packages repository and its pinned key
   (on Arch also `[multilib]` and a `pacman -Syu` so both sync, which `--no-upgrade`
   skips; on Windows GooGet). It installs no
@@ -601,6 +601,55 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   outpaces a future manager). It collects the audit log, plus one journald block filtered
   to the ClamAV units and `rasdaemon.service`, so ECC, machine-check and PCIe error records
   reach the manager too. It stays disabled until `--wazuh-manager` is supplied.
+- `setup-debian-workstation.sh` — run as your normal user; Debian 13 (trixie) or later
+  on amd64 or arm64. The Fedora script's counterpart, written for the Debian guests
+  Google offers as much as for bare metal: ChromeOS's Linux development environment
+  (Baguette, the container-less VM new installs get from ChromeOS 147, runs Debian 13),
+  and the Android Linux Terminal and Googlebook OS (the same Terminal-app Debian VM).
+  Debian 12 (bookworm, which older ChromeOS containers still run) is refused, with a
+  pointer to a new Debian 13 guest. The environment is detected (ChromeOS:
+  `/opt/google/cros-containers`, `cros.list` or `cros-garcon`; Android: the `droid`
+  user plus its AVF guest services) and `--guest auto|none|crostini|android` overrides
+  it. In a guest the host owns the kernel, firmware, display, audio, network, firewall
+  and boot, so only the portable part runs: the repositories, the developer package
+  set (Chrome and Chromium included), the native tools, Rust, the Flatpaks, dotfiles,
+  the locale and prompt, unattended-upgrades without automatic reboots, and the held
+  Wazuh agent. Bare metal (or an ordinary VM) also gets GNOME and GDM, Cockpit, zram,
+  the Realtek USB firmware, rasdaemon and the same ClamAV/firewalld/auditd/AIDE
+  layer as Fedora. `--profile full` is bare metal only; the games profiles are not
+  ported, since game-packages publishes no apt repository.
+  Vendor repositories (VS Code, Chrome, Charm, sing-box, GitHub CLI, Microsoft's
+  Debian 13 repository for PowerShell, Wazuh, and Plex in full) are deb822
+  `workstation-*.sources` files whose keys go into `/etc/apt/keyrings` only when the
+  download holds exactly the pinned primary fingerprints. Another sources file for one
+  of those repositories is removed (apt refuses one repository with two keys), and a file
+  that mixes one with other entries stops the run for a hand edit. On bare metal Debian's
+  own sources become `debian.sources` on the RCAC mirror (updates, backports, every
+  component, plus `security.debian.org`), and the matching lines in `sources.list` are
+  commented out; guests keep the sources their image ships (ChromeOS rewrites `cros.list`
+  itself). apt runs noninteractively and keeps locally changed conffiles; debconf is
+  preseeded so VS Code doesn't add its own repository and clamav-daemon leaves
+  `clamd.conf` to the script.
+  Tributary, Balun, Switchworks, Crossdock and Carryout install from the `-amd64.deb`
+  or `-arm64.deb` of their latest GitHub release, checked against the SHA-256 GitHub
+  publishes for the asset and skipped when the installed version is current. Transom
+  installs from its release's Flatpak bundle, because its `.deb` needs newer FreeRDP and
+  FFmpeg than Debian 13 has. uv, which Debian doesn't package, comes from Astral's
+  checksummed release into `~/.local/bin`. Antigravity, Codex, Claude Code and Zed
+  install exactly as on Fedora (the installers are shared code, and a test keeps the
+  copies identical), and OpenCode and goose are purged the same way. Debian's `rustup`
+  replaces an installed `rustc`/`cargo` toolchain in one transaction. Lutris is purged.
+  Debian's non-login shells never read `/etc/profile.d`, so the Arch-style prompt
+  replaces `/etc/bash.bashrc` and Debian's copy is moved aside with `dpkg-divert`.
+  Full adds Plex (amd64 and arm64), the Navidrome release `.deb`, OwnTone built
+  unprivileged from its checksummed release tarball into a `.deb` (`files/deb/owntone`,
+  so dpkg tracks and removes it), Steam with its i386 libraries on amd64, the io.jor.*
+  game Flatpaks and the desktop media apps, with the same `~/music` library setup as
+  Fedora. Debian-specific security details: clamd's packaged AppArmor profile reads only
+  home directories, so `/etc/apparmor.d/local/usr.sbin.clamd` lets it read the
+  removable drives that udisks2 mounts under `/media`, which the media scan watches.
+  Debian's `dailyaidecheck.timer` is disabled in favour of `aide-check.timer`, and the
+  Wazuh agent is held with `apt-mark hold` instead of a disabled repository.
 - `setup-win11-workstation.ps1` — run from an elevated PowerShell (5.1 is enough):
   `powershell -ExecutionPolicy Bypass -File .\setup-win11-workstation.ps1`
   (`-Check`/`-DryRun` also run unelevated). Sets up

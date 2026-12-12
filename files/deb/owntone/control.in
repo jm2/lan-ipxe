@@ -1,0 +1,16 @@
+Package: owntone
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: lan-ipxe setup-debian-workstation.sh <root@localhost>
+Installed-Size: @INSTALLED_SIZE@
+Depends: @DEPENDS@, avahi-daemon, systemd | systemd-sysusers
+Section: sound
+Priority: optional
+Homepage: https://github.com/owntone/owntone-server
+Description: DAAP (iTunes), MPD and RSP media server
+ OwnTone serves a music library to iTunes/Apple Music (DAAP), MPD clients
+ and Roku (RSP) players, and streams to AirPlay and Chromecast speakers.
+ .
+ Built locally by setup-debian-workstation.sh from the upstream release
+ tarball, checked against the SHA-256 GitHub publishes for it; Debian has
+ no package of its own.

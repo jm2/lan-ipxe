@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Read-only ClamAV scan of removable media mounted under /run/media (udisks
-# mounts user-removable drives at /run/media/<user>/<label>). Run by
+# mounts user-removable drives at /run/media/<user>/<label>; Debian's udisks2
+# uses /media/<user>/<label>, and its unit drop-in sets CLAMAV_MEDIA_ROOT). Run by
 # clamav-media-scan.service as `clamav-media-scan --watch`, which scans what is
 # already mounted and then follows the mount table (findmnt --poll) so every
 # later mount is scanned too; without --watch it scans once and exits, which is
@@ -33,7 +34,7 @@
 
 set -euo pipefail
 
-MEDIA_ROOT=/run/media
+MEDIA_ROOT=${CLAMAV_MEDIA_ROOT:-/run/media}
 STATEDIR=/var/lib/clamav-media-scan
 CLAMDSCAN=(clamdscan --fdpass --multiscan --infected)
 

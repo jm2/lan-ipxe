@@ -118,7 +118,9 @@ PS4="+ "
 # Try to keep environment pollution down, EPA loves us :-)
 unset use_color ncolors
 
-if [ -f /etc/arch-release ]; then
+# Arch, and Debian, whose bash-completion hooks into /etc/profile.d, which
+# non-login shells (a desktop terminal) never read.
+if [ -f /etc/arch-release ] || [ -f /etc/debian_version ]; then
     # Try to enable the auto-completion (type: "pacman -S bash-completion" to install it).
     [ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion
 

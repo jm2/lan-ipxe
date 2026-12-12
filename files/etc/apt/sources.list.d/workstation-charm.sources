@@ -1,0 +1,8 @@
+# Charm's repository (Crush), installed by setup-debian-workstation.sh.
+# Charm publishes a single distribution literally named "*".
+Types: deb
+URIs: https://repo.charm.sh/apt
+Suites: *
+Components: *
+Architectures: amd64 arm64
+Signed-By: /etc/apt/keyrings/charm.asc
