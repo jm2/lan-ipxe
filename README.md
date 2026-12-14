@@ -610,16 +610,31 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   and the Android Linux Terminal and Googlebook OS (the same Terminal-app Debian VM).
   Debian 12 (bookworm, which older ChromeOS containers still run) is refused, with a
   pointer to a new Debian 13 guest. The environment is detected (ChromeOS:
-  `/opt/google/cros-containers`, `cros.list` or `cros-garcon`; Android: the `droid`
-  user plus its AVF guest services) and `--guest auto|none|crostini|android` overrides
-  it. In a guest the host owns the kernel, firmware, display, audio, network, firewall
-  and boot, so only the portable part runs: the repositories, the developer package
-  set (Chrome and Chromium included), the native tools, Rust, the Flatpaks, dotfiles,
-  the locale and prompt, unattended-upgrades without automatic reboots, and the held
-  Wazuh agent. Bare metal (or an ordinary VM) also gets GNOME and GDM, Cockpit, zram,
-  the Realtek USB firmware, rasdaemon and the same ClamAV/firewalld/auditd/AIDE
-  layer as Fedora. `--profile full` is bare metal only; the games profiles are not
-  ported, since game-packages publishes no apt repository.
+  `/opt/google/cros-containers`, `cros.list` or `cros-garcon`; Android/Googlebook:
+  the `droid` user plus its AVF/Terminal guest units such as `linux_vm_manager.service`,
+  `ttyd_uds.service` + `ttyd_vsock_bridge`/`mnt-shared`, an `android` `virtiofs`
+  `mnt-shared.mount`, or the legacy AVF packages/`ttyd.service`+`virtiofs.service`)
+  and `--guest auto|none|crostini|android` overrides it. In a guest the host owns the
+  kernel, firmware, display, audio, network, firewall, boot and host taskbar/Shelf
+  pinning (which cannot be configured from inside the VM), so only the portable part
+  runs: the repositories, developer packages, native tools, Rust, Flatpaks, dotfiles,
+  the locale and prompt, and the held Wazuh agent. ChromeOS guests also keep Chrome,
+  Chromium, Antigravity Desktop and unattended-upgrades (without automatic reboots);
+  Android/Googlebook guests skip host-native duplicates (Antigravity Desktop, Chrome,
+  Chromium — keeping `agy` CLI), USB/L2 tools (`adb`, `fastboot`, `arp-scan`, `ndisc6`,
+  `qdl`), heavy media/cross-compile packages and background unattended-upgrades, point
+  high-churn tool caches at local `ext4` (`/etc/profile.d/90-android-guest-caches.sh`,
+  away from the `virtiofs` `/mnt/shared` mount), and merge Weston panel launchers as a
+  fenced block in `~/.config/weston.ini` (preserving Googlebook's stock `[libinput]`,
+  `[core]` and `[shell]` settings). Re-running in a guest that previously ran under
+  bare-metal detection automatically repairs it: restores standard Debian sources,
+  disables bare-metal services while keeping `ssh.service`, resets `default.target` to
+  `multi-user.target`, purges bare-metal packages (restoring stock `pulseaudio` when
+  displaced by `pipewire-pulse`), and retires host-duplicated desktop apps. Bare metal
+  (or an ordinary VM) also gets GNOME and GDM, Cockpit, zram, the Realtek USB firmware, rasdaemon and
+  the same ClamAV/firewalld/auditd/AIDE layer as Fedora. `--profile full` is bare metal
+  only; the games profiles are not ported, since game-packages publishes no apt
+  repository.
   Vendor repositories (VS Code, Chrome, Charm, sing-box, GitHub CLI, Microsoft's
   Debian 13 repository for PowerShell, Wazuh, and Plex in full) are deb822
   `workstation-*.sources` files whose keys go into `/etc/apt/keyrings` only when the

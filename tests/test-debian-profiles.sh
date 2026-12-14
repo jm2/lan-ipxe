@@ -129,17 +129,17 @@ test_profile_selection() {
         has_line rustup "${pkgs}" || fail "${id}: omits the rustup package"
         [[ ${out} == *'purge Lutris'* ]] || fail "${id}: plan does not announce the Lutris purge"
 
-        # The developer surface and the browsers, in every environment.
-        for item in chromium google-chrome-stable code crush gh powershell sing-box clang \
+        # The developer surface, in every environment.
+        for item in code crush gh powershell sing-box clang \
             libclang-dev freerdp3-dev libwinpr3-dev libsecret-1-dev ffmpeg libavcodec-dev \
-            golang-go nodejs flatpak libfuse2t64 build-essential unattended-upgrades \
+            golang-go nodejs flatpak libfuse2t64 build-essential \
             transmission-cli locales; do
           has_line "${item}" "${pkgs}" || fail "${id}: omits core package ${item}"
         done
-        for item in vscode google-chrome charm sing-box github-cli microsoft-prod wazuh; do
+        for item in vscode charm sing-box github-cli microsoft-prod wazuh; do
           grep -q "^${item} (" <<<"${repos}" || fail "${id}: omits repository ${item}"
         done
-        for item in antigravity agy claude codex zed uv speedtest tributary balun \
+        for item in agy claude codex zed uv speedtest tributary balun \
             switchworks crossdock carryout transom; do
           has_line "${item}" "${tools}" || fail "${id}: omits tool ${item}"
         done
@@ -153,10 +153,38 @@ test_profile_selection() {
         ! grep -Fq wazuh-agent <<<"${pkgs}" \
           || fail "${id}: wazuh-agent must install (and be held) in its own step"
         for item in bashrc vimrc etc/bash.bashrc etc/locale.conf etc/sysctl.d/99-inotify.conf \
-            etc/default/google-chrome etc/apt/apt.conf.d/52-workstation-unattended-upgrades \
             etc/apt/sources.list.d/workstation-vscode.sources; do
           grep -Fq "files/${item} -> " <<<"${files}" || fail "${id}: managed files omit ${item}"
         done
+        if [[ ${guest} == android ]]; then
+          for item in google-chrome-stable chromium adb fastboot arp-scan ndisc6 qdl \
+              g++-mingw-w64-x86-64 libz-mingw-w64-dev vlc mpv meld unattended-upgrades; do
+            ! has_line "${item}" "${pkgs}" || fail "${id}: android guest installs ${item}"
+          done
+          ! grep -q '^google-chrome (' <<<"${repos}" || fail "${id}: android guest adds google-chrome repo"
+          ! has_line antigravity "${tools}" || fail "${id}: android guest installs Antigravity Desktop"
+          ! grep -Fq 'files/etc/default/google-chrome -> ' <<<"${files}" \
+            || fail "${id}: android guest manages /etc/default/google-chrome"
+          ! grep -Fq '52-workstation-unattended-upgrades' <<<"${files}" \
+            || fail "${id}: android guest manages unattended-upgrades"
+          grep -Fq 'files/etc/profile.d/90-android-guest-caches.sh -> /etc/profile.d/90-android-guest-caches.sh' <<<"${files}" \
+            || fail "${id}: android guest omits local-ext4 cache profile"
+          [[ ${out} == *'Weston panel launchers ->'* ]] \
+            || fail "${id}: android guest omits Weston panel launchers"
+          [[ ${out} == *'unattended-upgrades: skipped in an android guest'* ]] \
+            || fail "${id}: android guest does not skip unattended-upgrades"
+        else
+          for item in chromium google-chrome-stable unattended-upgrades adb qdl vlc; do
+            has_line "${item}" "${pkgs}" || fail "${id}: omits non-android package ${item}"
+          done
+          grep -q '^google-chrome (' <<<"${repos}" || fail "${id}: omits google-chrome repo"
+          has_line antigravity "${tools}" || fail "${id}: omits Antigravity Desktop"
+          for item in etc/default/google-chrome etc/apt/apt.conf.d/52-workstation-unattended-upgrades; do
+            grep -Fq "files/${item} -> " <<<"${files}" || fail "${id}: managed files omit ${item}"
+          done
+          ! grep -Fq '90-android-guest-caches.sh' <<<"${files}" \
+            || fail "${id}: non-android environment installs 90-android-guest-caches.sh"
+        fi
         if [[ ${arch} == x86_64 ]]; then
           has_line com.google.AndroidStudio "${flatpaks}" || fail "${id}: omits Android Studio"
         else
@@ -204,7 +232,11 @@ test_profile_selection() {
           done
           [[ ${out} == *'left as the guest image ships them'* ]] || fail "${id}: a guest touches Debian's sources"
           [[ ${out} != *workstation-lan* ]] || fail "${id}: a guest plans firewalld"
-          [[ ${out} == *'no automatic reboot in a guest'* ]] || fail "${id}: a guest reboots itself"
+          if [[ ${guest} == crostini ]]; then
+            [[ ${out} == *'no automatic reboot in a guest'* ]] || fail "${id}: crostini reboots itself"
+          else
+            [[ ${out} != *'rebooting when one needs it'* ]] || fail "${id}: android reboots itself"
+          fi
         fi
 
         if [[ ${profile} == full ]]; then
@@ -246,7 +278,7 @@ test_managed_files_are_applied() (
   load_helpers
   local seen='' entry src dst flag profile arch guest
   for arch in x86_64 aarch64; do
-    for guest in metal crostini; do
+    for guest in metal crostini android; do
       for profile in core full; do
         [[ ${guest} == metal || ${profile} == core ]] || continue
 # shellcheck disable=SC2034  # consumed by the sourced select_profile
@@ -255,6 +287,8 @@ test_managed_files_are_applied() (
         [[ ${arch} == x86_64 ]] && IS_AMD64=1 || IS_AMD64=0
 # shellcheck disable=SC2034  # consumed by the sourced select_profile
         [[ ${guest} == metal ]] && IS_GUEST=0 || IS_GUEST=1
+# shellcheck disable=SC2034  # consumed by the sourced select_profile
+        [[ ${guest} == android ]] && IS_ANDROID=1 || IS_ANDROID=0
         select_profile
         for entry in "${MANAGED_FILES[@]}"; do
           grep -Fxq -- "${entry}" <<<"${seen}" && continue
@@ -328,15 +362,36 @@ test_environment_detection() (
   [[ $(detect_environment "${root}") == metal ]] || fail 'ttyd alone is android'
   : >"${root}/etc/systemd/system/virtiofs.service"
   [[ $(detect_environment "${root}") == android ]] || fail 'droid + ttyd + virtiofs is not android'
+  rm -f "${root}/etc/systemd/system/ttyd.service" "${root}/etc/systemd/system/virtiofs.service"
+  # Googlebook / newer Android Terminal VM markers.
+  : >"${root}/etc/systemd/system/linux_vm_manager.service"
+  [[ $(detect_environment "${root}") == android ]] || fail 'droid + linux_vm_manager.service is not android'
+  rm -f "${root}/etc/systemd/system/linux_vm_manager.service"
+  : >"${root}/etc/systemd/system/ttyd_uds.service"
+  [[ $(detect_environment "${root}") == metal ]] || fail 'ttyd_uds alone is android'
+  : >"${root}/etc/systemd/system/ttyd_vsock_bridge.service"
+  [[ $(detect_environment "${root}") == android ]] || fail 'droid + ttyd_uds + ttyd_vsock_bridge is not android'
+  rm -f "${root}/etc/systemd/system/ttyd_vsock_bridge.service"
+  : >"${root}/etc/systemd/system/mnt-shared.automount"
+  [[ $(detect_environment "${root}") == android ]] || fail 'droid + ttyd_uds + mnt-shared.automount is not android'
+  rm -f "${root}/etc/systemd/system/ttyd_uds.service" "${root}/etc/systemd/system/mnt-shared.automount"
+  printf '[Mount]\nWhat=other\nType=virtiofs\n' >"${root}/etc/systemd/system/mnt-shared.mount"
+  [[ $(detect_environment "${root}") == metal ]] || fail 'non-android virtiofs mount is android'
+  printf '[Mount]\nWhat=android\nType=virtiofs\n' >"${root}/etc/systemd/system/mnt-shared.mount"
+  [[ $(detect_environment "${root}") == android ]] || fail 'droid + android virtiofs mnt-shared.mount is not android'
   # The --guest override wins over detection.
 # shellcheck disable=SC2034  # read by the sourced resolve_environment
   GUEST=none
   resolve_environment
-  [[ ${ENVIRONMENT} == metal && ${IS_GUEST} == 0 ]] || fail '--guest none is not metal'
+  [[ ${ENVIRONMENT} == metal && ${IS_GUEST} == 0 && ${IS_ANDROID} == 0 ]] || fail '--guest none is not metal'
+# shellcheck disable=SC2034  # read by the sourced resolve_environment
+  GUEST=crostini
+  resolve_environment
+  [[ ${ENVIRONMENT} == crostini && ${IS_GUEST} == 1 && ${IS_ANDROID} == 0 ]] || fail '--guest crostini flags wrong'
 # shellcheck disable=SC2034  # read by the sourced resolve_environment
   GUEST=android
   resolve_environment
-  [[ ${ENVIRONMENT} == android && ${IS_GUEST} == 1 ]] || fail '--guest android is not a guest'
+  [[ ${ENVIRONMENT} == android && ${IS_GUEST} == 1 && ${IS_ANDROID} == 1 ]] || fail '--guest android is not an android guest'
 )
 
 # Debian 13+ only: bookworm (Debian 12, which older ChromeOS containers and
@@ -611,25 +666,185 @@ test_check_guest_scope() (
   for command_name in sudo systemctl flatpak dpkg dpkg-query dpkg-divert gio gsettings sensors locale getent; do
     eval "${command_name}() { return 1; }"
   done
+  # Isolate from any real /etc leftovers on the host running this test.
+  check_guest_repair_state() { :; }
 # shellcheck disable=SC2034  # read by the sourced check_state
-  HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 PROFILE=core
+  HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 PROFILE=core
   select_profile
   out=$(check_state) && fail 'a bare system reported converged'
-  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB'; do
-    ! grep -Fq -- "${item}" <<<"${out}" || fail "a guest check reports ${item}"
+  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB' weston.ini 90-android-guest-caches.sh; do
+    ! grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check reports ${item}"
   done
-  for item in 'package google-chrome-stable' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
+  for item in 'package google-chrome-stable' 'tool antigravity' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
       'unit apt-daily-upgrade.timer' 'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
-    grep -Fq -- "${item}" <<<"${out}" || fail "a guest check omits ${item}"
+    grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check omits ${item}"
   done
 # shellcheck disable=SC2034  # read by the sourced check_state
-  ENVIRONMENT=metal IS_GUEST=0
+  ENVIRONMENT=android IS_GUEST=1 IS_ANDROID=1
+  select_profile
+  out=$(check_state) && fail 'a bare android guest reported converged'
+  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB' \
+      'package google-chrome-stable' 'package chromium' 'tool antigravity' 'unit apt-daily-upgrade.timer' \
+      '52-workstation-unattended-upgrades' '/etc/default/google-chrome'; do
+    ! grep -Fq -- "${item}" <<<"${out}" || fail "an android check reports ${item}"
+  done
+  for item in 'tool agy' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
+      'file /etc/profile.d/90-android-guest-caches.sh' "file ${HOME}/.config/weston.ini (managed launcher block)" \
+      'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
+    grep -Fq -- "${item}" <<<"${out}" || fail "an android check omits ${item}"
+  done
+# shellcheck disable=SC2034  # read by the sourced check_state
+  ENVIRONMENT=metal IS_GUEST=0 IS_ANDROID=0
   select_profile
   out=$(check_state) && fail 'a bare system reported converged'
   for item in 'file /etc/clamav/clamd.conf' 'workstation-lan.xml' 'unit gdm.service' \
       'file /etc/apt/sources.list.d/debian.sources' 'Realtek USB firmware' 'file /etc/aide/aide.conf'; do
     grep -Fq -- "${item}" <<<"${out}" || fail "a metal check omits ${item}"
   done
+)
+
+# Android/Googlebook Weston panel launchers: rendered from present binaries +
+# PNG icons, merged into a fenced block preserving Googlebook's stock
+# [libinput]/[core]/[shell] sections, and idempotent on re-run.
+test_weston_ini() (
+  load_helpers
+  local root=${TEST_ROOT}/weston home=${TEST_ROOT}/weston-home out
+  mkdir -p "${root}/usr/bin" "${root}/usr/share/weston" "${root}/usr/share/pixmaps" \
+    "${home}/.config" "${home}/.local/bin" "${home}/.local/zed.app/share/icons/hicolor/512x512/apps"
+  printf '#!/bin/sh\n' >"${root}/usr/bin/weston-terminal"
+  printf '#!/bin/sh\n' >"${root}/usr/bin/code"
+  printf '#!/bin/sh\n' >"${home}/.local/bin/zed"
+  chmod +x "${root}/usr/bin/weston-terminal" "${root}/usr/bin/code" "${home}/.local/bin/zed"
+  : >"${root}/usr/share/weston/terminal.png"
+  : >"${root}/usr/share/pixmaps/vscode.png"
+  : >"${home}/.local/zed.app/share/icons/hicolor/512x512/apps/zed.png"
+  HOME=${home}
+  unset XDG_CONFIG_HOME
+  cat >"${home}/.config/weston.ini" <<'STOCK'
+[libinput]
+enable-tap=true
+accel-speed=0.5
+
+[core]
+idle-time=0
+
+[shell]
+locking=false
+STOCK
+  out=$(render_weston_ini_merged "${home}/.config/weston.ini" "${root}")
+  grep -Fxq 'enable-tap=true' <<<"${out}" || fail 'weston.ini dropped stock [libinput]'
+  grep -Fxq 'locking=false' <<<"${out}" || fail 'weston.ini dropped stock [shell]'
+  grep -Fxq "${WESTON_INI_BEGIN}" <<<"${out}" || fail 'weston.ini missing begin fence'
+  grep -Fxq "${WESTON_INI_END}" <<<"${out}" || fail 'weston.ini missing end fence'
+  grep -Fxq 'path=/usr/bin/weston-terminal' <<<"${out}" || fail 'weston.ini missing weston-terminal'
+  grep -Fxq 'path=/usr/bin/code' <<<"${out}" || fail 'weston.ini missing VS Code'
+  grep -Fxq "path=${home}/.local/bin/zed" <<<"${out}" || fail 'weston.ini missing Zed'
+  ! grep -Fq '/usr/bin/balun' <<<"${out}" || fail 'weston.ini included absent balun'
+  # Re-merging an already-merged file is byte-for-byte idempotent.
+  printf '%s\n' "${out}" >"${home}/.config/weston.ini"
+  [[ $(render_weston_ini_merged "${home}/.config/weston.ini" "${root}") == "${out}" ]] \
+    || fail 'weston.ini fenced block merge is not idempotent'
+  # Live apply + status check.
+# shellcheck disable=SC2034  # read by apply_weston_ini
+  WORK_DIR=${TEST_ROOT}/weston-work
+  mkdir -p "${WORK_DIR}"
+  rm -f "${home}/.config/weston.ini"
+  [[ $(weston_ini_status) == DRIFT* ]] || fail "missing weston.ini not DRIFT: $(weston_ini_status)"
+  apply_weston_ini >/dev/null
+  [[ $(weston_ini_status) == CURRENT* ]] || fail "applied weston.ini not CURRENT: $(weston_ini_status)"
+  # A symlinked weston.ini is left untouched.
+  ln -sfn "${TEST_ROOT}/custom-weston.ini" "${home}/.config/weston.ini"
+  [[ $(weston_ini_status) == NOTE*symlink* ]] || fail "symlinked weston.ini not NOTE: $(weston_ini_status)"
+)
+
+# Guest repair: detects leftovers from a prior mis-detected bare-metal run
+# (metal debian.sources, clamav/aide/zram/rtl firmware, graphical.target,
+# pipewire-pulse displacing stock pulseaudio, and retired android-guest extras)
+# without touching ssh.service or stock VM packages.
+test_guest_metal_repair() (
+  load_helpers
+  local root=${TEST_ROOT}/repair out item
+  mkdir -p "${root}/etc/apt/sources.list.d" "${root}/etc/apt/apt.conf.d" \
+    "${root}/etc/systemd/system/clamav-clamonacc.service.d" \
+    "${root}/etc/systemd/user/default.target.wants" \
+    "${root}/etc/clamav" "${root}/usr/lib/firmware/rtl_nic" \
+    "${root}/opt/Antigravity"
+  # Clean root: no markers.
+  [[ -z $(guest_metal_markers "${root}") ]] || fail 'clean guest root reported metal markers'
+  # Populate representative metal leftovers.
+  render_debian_sources trixie >"${root}/etc/apt/sources.list.d/debian.sources"
+  : >"${root}/etc/apt/apt.conf.d/53-workstation-auto-reboot"
+  : >"${root}/etc/systemd/system/clamav-clamonacc.service.d/50-debian-workstation.conf"
+  cp -- "${FILES}/etc/systemd/zram-generator.conf" "${root}/etc/systemd/zram-generator.conf"
+  printf '# Generated at apply time by setup-debian-workstation.sh:\n' >"${root}/etc/clamav/clamd.conf"
+  cp -- "${FILES}/usr/lib/firmware/rtl_nic/rtl8157-1.fw" "${root}/usr/lib/firmware/rtl_nic/rtl8157-1.fw"
+  out=$(guest_metal_markers "${root}")
+  for item in "${root}/etc/apt/sources.list.d/debian.sources" \
+      "${root}/etc/apt/apt.conf.d/53-workstation-auto-reboot" \
+      "${root}/etc/systemd/system/clamav-clamonacc.service.d/50-debian-workstation.conf" \
+      "${root}/etc/systemd/zram-generator.conf" \
+      "${root}/etc/clamav/clamd.conf" \
+      "${root}/usr/lib/firmware/rtl_nic/rtl8157-1.fw"; do
+    grep -Fxq -- "${item}" <<<"${out}" || fail "guest_metal_markers missed ${item}"
+  done
+  # Restored guest debian.sources points at deb.debian.org and is not a marker.
+  render_guest_debian_sources trixie >"${root}/etc/apt/sources.list.d/debian.sources"
+  grep -Fxq 'URIs: https://deb.debian.org/debian' "${root}/etc/apt/sources.list.d/debian.sources" \
+    || fail 'restored guest debian.sources URI wrong'
+  ! grep -Fq 'debian.sources' <<<"$(guest_metal_markers "${root}")" \
+    || fail 'restored guest debian.sources still flagged as metal marker'
+  # Stock VM packages and ssh.service must never appear in repair purge/disable lists.
+  for item in apparmor initramfs-tools openssh-server systemd-zram-generator unattended-upgrades; do
+    [[ " ${METAL_REPAIR_PURGE_PKGS[*]} " != *" ${item} "* ]] \
+      || fail "METAL_REPAIR_PURGE_PKGS must not purge stock package ${item}"
+    [[ " ${ANDROID_REPAIR_PURGE_PKGS[*]} " != *" ${item} "* ]] \
+      || fail "ANDROID_REPAIR_PURGE_PKGS must not purge stock package ${item}"
+  done
+  [[ " ${METAL_REPAIR_SERVICES[*]} " != *" ssh.service "* && " ${METAL_REPAIR_SERVICES[*]} " != *" sshd.service "* ]] \
+    || fail 'METAL_REPAIR_SERVICES must never disable ssh.service'
+  # Pulseaudio restore check when pulseaudio is in rc state or wanted by user unit.
+  dpkg-query() { [[ ${*: -1} == pulseaudio ]] && printf 'rc \n'; }
+  pulseaudio_needs_restore "${root}" || fail 'rc pulseaudio not flagged for restore'
+  dpkg-query() { return 1; }
+  ! pulseaudio_needs_restore "${root}" || fail 'absent pulseaudio without user unit flagged'
+  ln -s /usr/lib/systemd/user/pulseaudio.service "${root}/etc/systemd/user/default.target.wants/pulseaudio.service"
+  pulseaudio_needs_restore "${root}" || fail 'image-wanted pulseaudio not flagged for restore'
+  # Managed Antigravity desktop detection.
+  ! android_managed_antigravity_present "${root}" || fail 'absent Antigravity marker detected'
+  printf '%s\n' "${MANAGED_BY}" >"${root}/opt/Antigravity/.lan-ipxe-release"
+  android_managed_antigravity_present "${root}" || fail 'managed Antigravity desktop not detected'
+)
+
+# Shared bashrc respects explicit overrides, caps MAKEFLAGS, avoids ssh -Y
+# without DISPLAY, and exposes the Android guest ext4 cache defaults.
+test_bashrc_env() (
+  local home=${TEST_ROOT}/bashrc-home out
+  mkdir -p "${home}"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${home}" bash --noprofile --norc -c '
+    . "'"${REPO_ROOT}/files/bashrc"'"
+    printf "MAKEFLAGS=%s\n" "${MAKEFLAGS:-}"
+    printf "EDITOR=%s\n" "${EDITOR:-}"
+    printf "USE_CCACHE=%s\n" "${USE_CCACHE:-}"
+    alias ssh 2>/dev/null || printf "SSH_ALIAS=none\n"
+  ')
+  grep -Eq '^MAKEFLAGS=--jobs=[1-9][0-9]*$' <<<"${out}" || fail "bashrc MAKEFLAGS: ${out}"
+  grep -Fxq 'EDITOR=vi' <<<"${out}" || fail "bashrc EDITOR: ${out}"
+  grep -Fxq 'USE_CCACHE=1' <<<"${out}" || fail "bashrc USE_CCACHE: ${out}"
+  grep -Fxq 'SSH_ALIAS=none' <<<"${out}" || fail "bashrc aliased ssh -Y without DISPLAY: ${out}"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${home}" DISPLAY=:0 MAKEFLAGS='-j2' JAVA_HOME=/custom/jdk bash --noprofile --norc -c '
+    . "'"${REPO_ROOT}/files/bashrc"'"
+    printf "MAKEFLAGS=%s\nJAVA_HOME=%s\n" "${MAKEFLAGS}" "${JAVA_HOME}"
+    alias ssh
+  ')
+  grep -Fxq 'MAKEFLAGS=-j2' <<<"${out}" || fail "bashrc clobbered MAKEFLAGS: ${out}"
+  grep -Fxq 'JAVA_HOME=/custom/jdk' <<<"${out}" || fail "bashrc clobbered JAVA_HOME: ${out}"
+  grep -Fq "ssh -Y" <<<"${out}" || fail "bashrc omitted ssh -Y with DISPLAY: ${out}"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${home}" bash --noprofile --norc -c '
+    . "'"${REPO_ROOT}/files/etc/profile.d/90-android-guest-caches.sh"'"
+    printf "PY=%s\nCC=%s\n" "${PYTHONPYCACHEPREFIX}" "${CCACHE_DIR}"
+  ')
+  grep -Fxq "PY=${home}/.cache/pycache" <<<"${out}" || fail "android cache profile PY: ${out}"
+  grep -Fxq "CC=${home}/.cache/ccache" <<<"${out}" || fail "android cache profile CC: ${out}"
 )
 
 # The Wazuh agent is held: --check reports an unheld agent as drift.
@@ -817,7 +1032,13 @@ printf 'PASS jm2 release packages: digest gate, current and --no-upgrade skips\n
 test_rtl_firmware_dpkg_owned
 printf 'PASS packaged Realtek firmware is left to dpkg\n'
 test_check_guest_scope
-printf 'PASS --check scope in a guest and on bare metal\n'
+printf 'PASS --check scope in crostini, android and bare metal\n'
+test_weston_ini
+printf 'PASS Android/Googlebook Weston panel launchers (~/.config/weston.ini fenced merge)\n'
+test_guest_metal_repair
+printf 'PASS guest repair from prior mis-detected bare-metal run (keeping ssh/stock pkgs)\n'
+test_bashrc_env
+printf 'PASS shared bashrc env guards and Android guest ext4 cache profile\n'
 test_wazuh_hold
 printf 'PASS Wazuh agent hold\n'
 test_shared_with_fedora

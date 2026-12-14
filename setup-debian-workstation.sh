@@ -10,9 +10,14 @@
 #   android   the Android "Linux Terminal" (AVF) and Googlebook OS, whose Linux
 #             is the same Terminal-app Debian VM on pKVM
 # Detected automatically (--guest overrides). In a guest the host owns the
-# kernel, firmware, display, audio, network, firewall and boot, so only the
-# portable part runs: repositories, developer packages, editors, agents,
-# browsers, Rust, Flatpaks, dotfiles, automatic updates and Wazuh. Debian 12
+# kernel, firmware, display, audio, network, firewall, boot and host taskbar/
+# Shelf pinning, so only the portable part runs: repositories, developer
+# packages, editors, agents, Rust, Flatpaks, dotfiles and Wazuh. An Android/
+# Googlebook guest is trimmed further for its ~4 GiB RAM VM and Android host:
+# host-duplicated desktop apps (Antigravity Desktop, Chrome, Chromium), USB/L2
+# tools and background unattended-upgrades are skipped (agy CLI stays), tool
+# caches are pointed at local ext4 ($HOME/.cache) away from virtiofs, and
+# Weston panel launchers are rendered into ~/.config/weston.ini. Debian 12
 # (bookworm) is refused with a pointer to a Debian 13 guest.
 #
 # Run as your normal user - NOT root - from any directory: the config payloads
@@ -135,8 +140,10 @@ DEBIAN_LIST=/etc/apt/sources.list
 # and unattended-upgrades is on.
 DEBCONF_SELECTIONS=(
   'code code/add-microsoft-repo boolean false'
-  'unattended-upgrades unattended-upgrades/enable_auto_updates boolean true'
   'locales locales/default_environment_locale select en_US.UTF-8'
+)
+DEBCONF_SELECTIONS_UNATTENDED=(
+  'unattended-upgrades unattended-upgrades/enable_auto_updates boolean true'
 )
 DEBCONF_SELECTIONS_METAL=(
   'clamav-daemon clamav-daemon/debconf boolean false'
@@ -214,11 +221,9 @@ AIDE_CONF=/etc/aide/aide.conf
 
 # Every environment, guests included: the developer set. Each name is a
 # Debian 13 package on both amd64 and arm64 (main, or a vendor repository
-# above for code, google-chrome-stable, crush, gh, powershell and sing-box).
+# above for code, crush, gh, powershell and sing-box).
 PKGS=(
   acl
-  adb
-  arp-scan
   autoconf
   automake
   autopoint
@@ -229,7 +234,6 @@ PKGS=(
   bzip2
   ca-certificates
   ccache
-  chromium
   clang
   cmake
   code
@@ -239,7 +243,6 @@ PKGS=(
   device-tree-compiler
   dos2unix
   erofs-utils
-  fastboot
   ffmpeg
   flatpak
   flex
@@ -253,7 +256,6 @@ PKGS=(
   freerdp3-x11
   fuse3
   g++
-  g++-mingw-w64-x86-64
   gcc
   gdb
   genisoimage
@@ -264,7 +266,6 @@ PKGS=(
   glslang-tools
   gnupg
   golang-go
-  google-chrome-stable
   gperf
   gpg
   gstreamer1.0-libav
@@ -336,7 +337,6 @@ PKGS=(
   libxrandr-dev
   libxss-dev
   libxtst-dev
-  libz-mingw-w64-dev
   linux-libc-dev
   lld
   lldb
@@ -345,13 +345,10 @@ PKGS=(
   lz4
   lzop
   maven
-  meld
   mesa-va-drivers
   mesa-vulkan-drivers
   meson
-  mpv
   nano
-  ndisc6
   nmap
   nodejs
   npm
@@ -364,7 +361,6 @@ PKGS=(
   protobuf-compiler
   python3-dev
   python3-protobuf
-  qdl
   rpm
   rsync
   ruby
@@ -384,10 +380,8 @@ PKGS=(
   transmission-cli
   tree
   unar
-  unattended-upgrades
   vainfo
   vim
-  vlc
   vulkan-tools
   vulkan-validationlayers
   wayland-protocols
@@ -399,6 +393,26 @@ PKGS=(
   xz-utils
   zip
   zlib1g-dev
+)
+
+# Bare metal and ChromeOS (Crostini/Baguette), skipped in Android Terminal /
+# Googlebook guests: browsers the Android host already runs natively, USB/L2
+# tools that have no passthrough or host ADB bridge in AVF, heavy media/cross-
+# compile packages, and background unattended-upgrades in a low-RAM VM.
+PKGS_NON_ANDROID=(
+  adb
+  arp-scan
+  chromium
+  fastboot
+  g++-mingw-w64-x86-64
+  google-chrome-stable
+  libz-mingw-w64-dev
+  meld
+  mpv
+  ndisc6
+  qdl
+  unattended-upgrades
+  vlc
 )
 
 # Bare metal and ordinary VMs only: the desktop, hardware, network and
@@ -1005,12 +1019,14 @@ debian_release_problem() {
 # is a test seam. Crostini (penguin or Baguette): Google's guest tools under
 # /opt/google/cros-containers, the cros-packages source, or the garcon
 # package. Android Terminal / Googlebook (AVF): its droid user together with
-# one of the AVF guest packages, or the ttyd and virtiofs units its image
-# installs.
+# one of the AVF guest packages, the legacy ttyd+virtiofs units, or the newer
+# Googlebook/Terminal units (linux_vm_manager.service, ttyd_uds.service with
+# its vsock bridge or mnt-shared virtiofs mount, or an android virtiofs
+# mnt-shared.mount).
 # The optional argument is a test seam.
 # shellcheck disable=SC2120
 detect_environment() {
-  local root=${1:-} pkg
+  local root=${1:-} pkg sysd=${1:-}/etc/systemd/system
   if [[ -d ${root}/opt/google/cros-containers || -e ${root}/etc/apt/sources.list.d/cros.list ]]; then
     printf 'crostini\n'
     return 0
@@ -1028,7 +1044,23 @@ detect_environment() {
         return 0
       fi
     done
-    if [[ -e ${root}/etc/systemd/system/ttyd.service && -e ${root}/etc/systemd/system/virtiofs.service ]]; then
+    if [[ -e ${sysd}/linux_vm_manager.service ]]; then
+      printf 'android\n'
+      return 0
+    fi
+    if [[ -e ${sysd}/ttyd.service && -e ${sysd}/virtiofs.service ]]; then
+      printf 'android\n'
+      return 0
+    fi
+    if [[ -e ${sysd}/ttyd_uds.service ]] \
+        && [[ -e ${sysd}/ttyd_vsock_bridge.service || -e ${sysd}/ttyd_vsock_bridge.path \
+              || -e ${sysd}/mnt-shared.mount || -e ${sysd}/mnt-shared.automount ]]; then
+      printf 'android\n'
+      return 0
+    fi
+    if [[ -r ${sysd}/mnt-shared.mount ]] \
+        && grep -Eq '^[[:space:]]*Type=virtiofs[[:space:]]*$' "${sysd}/mnt-shared.mount" 2>/dev/null \
+        && grep -Eq '^[[:space:]]*What=android[[:space:]]*$' "${sysd}/mnt-shared.mount" 2>/dev/null; then
       printf 'android\n'
       return 0
     fi
@@ -1242,10 +1274,12 @@ debian_list_active() {
   [[ -f $1 ]] && grep -Eq -- "${DEBIAN_LIST_ENTRY_RE}" "$1"
 }
 
-# preseed_debconf: answer the package questions in DEBCONF_SELECTIONS (and
-# the bare-metal ones) before anything installs.
+# preseed_debconf: answer the package questions in DEBCONF_SELECTIONS (plus
+# unattended-upgrades outside Android guests, and bare-metal ones) before
+# anything installs.
 preseed_debconf() {
   local selections=("${DEBCONF_SELECTIONS[@]}")
+  (( IS_ANDROID )) || selections+=("${DEBCONF_SELECTIONS_UNATTENDED[@]}")
   (( IS_GUEST )) || selections+=("${DEBCONF_SELECTIONS_METAL[@]}")
   printf '%s\n' "${selections[@]}" | sudo debconf-set-selections \
     || die "could not preseed the package questions"
@@ -1534,6 +1568,473 @@ resolve_native_tool_releases() {
   ZED_ARCHIVE_SHA256=${RESOLVED_SHA256}
 
   note "resolved Antigravity ${ANTIGRAVITY_VERSION}, Antigravity CLI ${ANTIGRAVITY_CLI_VERSION}, and Zed ${ZED_VERSION}"
+}
+
+# Android/Googlebook guests run Antigravity Desktop natively on the host, so
+# only Antigravity CLI (agy) and Zed are resolved inside the VM. Kept separate
+# from resolve_native_tool_releases so that helper stays identical to Fedora's.
+resolve_android_native_tool_releases() {
+  resolve_antigravity_cli_release
+
+  resolve_github_release_asset zed-industries/zed "${ZED_RELEASE_API}" \
+    "zed-linux-${ZED_ARCH}.tar.gz"
+  ZED_VERSION=${RESOLVED_VERSION}
+  ZED_URL=${RESOLVED_URL}
+  ZED_ARCHIVE_SHA256=${RESOLVED_SHA256}
+
+  note "resolved Antigravity CLI ${ANTIGRAVITY_CLI_VERSION} and Zed ${ZED_VERSION} (Antigravity Desktop runs on the Android host)"
+}
+
+# Refresh freedesktop launcher caches after installing custom .desktop files
+# (antigravity.desktop, dev.zed.Zed.desktop) so desktop environments and
+# ChromeOS's cros-garcon pick them up immediately.
+refresh_desktop_databases() {
+  command -v update-desktop-database >/dev/null 2>&1 || return 0
+  if (( ! IS_ANDROID )) && [[ -d /usr/share/applications ]]; then
+    sudo update-desktop-database -q /usr/share/applications 2>/dev/null \
+      || warn "could not refresh /usr/share/applications desktop database"
+  fi
+  if [[ -d ${HOME}/.local/share/applications ]]; then
+    update-desktop-database -q "${HOME}/.local/share/applications" 2>/dev/null \
+      || warn "could not refresh ${HOME}/.local/share/applications desktop database"
+  fi
+}
+
+# Android Terminal / Googlebook Weston panel launchers (~/.config/weston.ini).
+# Host taskbar/dock pinning is owned by Android/Googlebook OS and cannot be
+# modified from inside the VM; Weston's top panel is the guest-side equivalent
+# inside the Terminal's Display activity. Googlebook's image already ships
+# ~/.config/weston.ini with [libinput]/[core]/[shell] settings, so only a
+# fenced block is managed and everything outside it is preserved untouched.
+WESTON_INI_BEGIN='# BEGIN lan-ipxe weston launchers'
+WESTON_INI_END='# END lan-ipxe weston launchers'
+WESTON_LAUNCHERS=(
+  '/usr/bin/weston-terminal|/usr/share/weston/terminal.png|/usr/bin/weston-terminal'
+  '/usr/bin/code|/usr/share/pixmaps/vscode.png|/usr/bin/code'
+  '@HOME@/.local/bin/zed|@HOME@/.local/zed.app/share/icons/hicolor/512x512/apps/zed.png|@HOME@/.local/bin/zed'
+  '/usr/bin/tributary|/usr/share/icons/hicolor/48x48/apps/io.github.jm2.tributary.png|/usr/bin/tributary'
+  '/usr/bin/balun|/usr/share/icons/hicolor/48x48/apps/io.github.jm2.Balun.png|/usr/bin/balun'
+  '/usr/bin/flatpak|/var/lib/flatpak/exports/share/icons/hicolor/48x48/apps/io.github.jm2.Transom.png|/usr/bin/flatpak run io.github.jm2.Transom'
+)
+
+weston_ini_path() {
+  printf '%s/weston.ini\n' "${XDG_CONFIG_HOME:-${HOME}/.config}"
+}
+
+# render_weston_launchers [root]: prints the fenced [launcher] block for every
+# curated guest GUI app whose binary and PNG icon are present.
+# The optional root is a test seam.
+# shellcheck disable=SC2120
+render_weston_launchers() {
+  local root=${1:-} entry bin icon cmd real_bin real_icon
+  printf '%s\n' "${WESTON_INI_BEGIN}"
+  printf '# Managed by setup-debian-workstation.sh (panel launchers for Android\n'
+  printf '# Terminal / Googlebook Weston). Host taskbar pinning is host-owned.\n'
+  for entry in "${WESTON_LAUNCHERS[@]}"; do
+    IFS='|' read -r bin icon cmd <<<"${entry}"
+    bin=${bin//@HOME@/${HOME}}
+    icon=${icon//@HOME@/${HOME}}
+    cmd=${cmd//@HOME@/${HOME}}
+    if [[ ${bin} == "${HOME}"/* ]]; then real_bin=${bin}; else real_bin=${root}${bin}; fi
+    if [[ ${icon} == "${HOME}"/* ]]; then real_icon=${icon}; else real_icon=${root}${icon}; fi
+    [[ -x ${real_bin} && -f ${real_icon} ]] || continue
+    printf '\n[launcher]\nicon=%s\npath=%s\n' "${icon}" "${cmd}"
+  done
+  printf '%s\n' "${WESTON_INI_END}"
+}
+
+# render_weston_ini_merged <existing-file> [root]: preserves all non-managed
+# sections in <existing-file> (such as Googlebook's stock [libinput]/[core]/
+# [shell] stanzas) and appends/replaces the fenced launcher block cleanly.
+render_weston_ini_merged() {
+  local existing=$1 root=${2:-} kept=''
+  if [[ -f ${existing} && ! -L ${existing} ]]; then
+    kept=$(awk -v b="${WESTON_INI_BEGIN}" -v e="${WESTON_INI_END}" '
+      $0 == b { skip = 1; next }
+      skip && $0 == e { skip = 0; next }
+      !skip { lines[++n] = $0 }
+      END {
+        while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--
+        for (i = 1; i <= n; i++) print lines[i]
+      }
+    ' "${existing}")
+  fi
+  if [[ -n ${kept} ]]; then
+    printf '%s\n\n' "${kept}"
+  fi
+  render_weston_launchers "${root}"
+}
+
+apply_weston_ini() {
+  local dest rendered=${WORK_DIR}/weston.ini
+  dest=$(weston_ini_path)
+  if [[ -L ${dest} ]]; then
+    note "${dest}: symlink; kept untouched"
+    return 0
+  fi
+  render_weston_ini_merged "${dest}" >"${rendered}"
+  put_file "${rendered}" "${dest}" 0644
+}
+
+weston_ini_status() {
+  local dest
+  dest=$(weston_ini_path)
+  if [[ -L ${dest} ]]; then
+    printf 'NOTE file %s: symlink (kept)\n' "${dest}"
+  elif [[ -f ${dest} ]] && cmp -s <(render_weston_ini_merged "${dest}") "${dest}"; then
+    printf 'CURRENT file %s (managed launcher block)\n' "${dest}"
+  else
+    printf 'DRIFT file %s (managed launcher block)\n' "${dest}"
+  fi
+}
+
+#--- Guest repair (prior mis-detected bare-metal run or pre-tailoring run) ---
+# Bare-metal-only packages safe to purge when repairing a guest that previously
+# ran under metal detection. Stock Googlebook/Debian image packages (apparmor,
+# initramfs-tools, openssh-server, systemd-zram-generator, unattended-upgrades)
+# are deliberately excluded so host connectivity and VM boot stay intact.
+METAL_REPAIR_PURGE_PKGS=(
+  aide auditd bluez bluez-tools chrony clamav clamav-daemon clamav-freshclam
+  cockpit cockpit-files cockpit-machines cockpit-networkmanager
+  cockpit-packagekit cockpit-podman cockpit-sosreport cockpit-storaged
+  cron cups cups-pk-helper dconf-cli desktop-base efibootmgr firewalld
+  firmware-sof-signed gdm3 gnome-core gnome-icon-theme
+  gnome-shell-extension-appindicator gnome-shell-extension-apps-menu
+  gnome-shell-extension-dashtodock gnome-shell-extension-desktop-icons-ng
+  gnome-shell-extension-freon gnome-shell-extension-places-menu
+  gnome-shell-extension-prefs gnome-shell-extension-system-monitor
+  gnome-software-plugin-flatpak gnome-text-editor gnome-tweaks gparted
+  linux-perf lm-sensors mstflint network-manager pipewire pipewire-alsa
+  pipewire-pulse ptyxis qemu-user qemu-user-binfmt rasdaemon seahorse
+  system-config-printer udisks2-lvm2 wireplumber wpasupplicant
+)
+# Bare-metal services to disable when repairing a guest (never ssh.service!).
+METAL_REPAIR_SERVICES=(
+  gdm.service gdm3.service gnome-remote-desktop.service
+  NetworkManager.service NetworkManager-dispatcher.service
+  NetworkManager-wait-online.service wpa_supplicant.service
+  ModemManager.service bluetooth.service chrony.service cron.service
+  cups.service cups.path cups-browsed.service rasdaemon.service
+  ras-mc-ctl.service lm-sensors.service cockpit.socket cockpit.service
+  libvirtd.service libvirt-guests.service virtlockd.service virtlogd.service
+  clamav-clamonacc.service clamav-media-scan.service clamav-daemon.service
+  clamav-freshclam.service firewalld.service auditd.service audit-rules.service
+  aide-check.timer aide-check.service freon-sensors.service
+)
+# Unmistakably workstation-owned bare-metal files removed unconditionally during
+# guest metal repair.
+METAL_REPAIR_OWNED_FILES=(
+  /etc/apt/apt.conf.d/53-workstation-auto-reboot
+  /etc/dconf/db/local.d/00-workstation
+  /etc/dconf/db/local.d/10-shell
+  /etc/dconf/db/local.d/20-freon-sensors
+  /etc/dconf/db/local.d/30-games-folder
+  /etc/dconf/db/gdm.d/10-font-settings
+  /etc/audit/rules.d/50-workstation.rules
+  /etc/firewalld/zones/workstation.xml
+  /etc/firewalld/zones/workstation-lan.xml
+  /etc/systemd/system/clamav-clamonacc.service.d/50-debian-workstation.conf
+  /etc/systemd/system/clamav-media-scan.service
+  /etc/systemd/system/clamav-media-scan.service.d/50-debian-workstation.conf
+  /usr/local/libexec/clamav-media-scan
+  /etc/systemd/system/aide-check.service
+  /etc/systemd/system/aide-check.timer
+  /etc/systemd/system/freon-sensors.service
+  /usr/local/libexec/freon-sensors
+)
+# Shared/distro paths removed during guest metal repair only when their content
+# still matches our shipped payload (never touching hand-edited admin files).
+METAL_REPAIR_MATCHED_FILES=(
+  "etc/systemd/zram-generator.conf|/etc/systemd/zram-generator.conf"
+  "etc/dconf/profile/user|/etc/dconf/profile/user"
+  "etc/xdg/gnome-mimeapps.list|/etc/xdg/gnome-mimeapps.list"
+  "usr/local/share/icons/gnome-adwaita/index.theme|/usr/local/share/icons/gnome-adwaita/index.theme"
+  "etc/aide.conf|${AIDE_CONF}"
+  "etc/apparmor.d/local/usr.sbin.clamd|/etc/apparmor.d/local/usr.sbin.clamd"
+)
+# Non-android packages retired when repairing an earlier metal or pre-tailoring
+# run on an android guest (unattended-upgrades is stock in Debian 13 and kept).
+ANDROID_REPAIR_PURGE_PKGS=(
+  adb arp-scan chromium fastboot g++-mingw-w64-x86-64 google-chrome-stable
+  libz-mingw-w64-dev meld mpv ndisc6 qdl vlc
+)
+GUEST_METAL_REPAIRED=0
+GUEST_AUTOREMOVE_NEEDED=0
+
+# render_guest_debian_sources <codename>: stock Debian deb822 sources restored
+# if an earlier mis-detected metal run overwrote the guest's debian.sources.
+render_guest_debian_sources() {
+  cat <<SOURCES
+# Restored by setup-debian-workstation.sh (guest repair from an earlier
+# bare-metal run): standard Debian ${1} archives.
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: ${1} ${1}-updates
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: https://deb.debian.org/debian-security
+Suites: ${1}-security
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+SOURCES
+}
+
+# guest_file_exists <path>: true if <path> exists (using cached sudo for
+# root-only directories like /etc/firewalld or /etc/audit).
+guest_file_exists() {
+  local path=$1
+  if [[ -e ${path} || -L ${path} ]]; then
+    return 0
+  fi
+  if [[ ! -x ${path%/*} ]]; then
+    sudo -n test -e "${path}" 2>/dev/null || sudo -n test -L "${path}" 2>/dev/null
+    return $?
+  fi
+  return 1
+}
+
+# guest_metal_markers [root]: prints unmistakable artifacts left by a prior
+# bare-metal run of setup-debian-workstation.sh (one path per line).
+# The optional root is a test seam.
+# shellcheck disable=SC2120
+guest_metal_markers() {
+  local root=${1:-} f entry src dst name sha
+  if [[ -r ${root}${DEBIAN_SOURCES} ]] \
+      && head -n 1 "${root}${DEBIAN_SOURCES}" 2>/dev/null \
+         | grep -Fq '# Installed by setup-debian-workstation.sh (bare metal'; then
+    printf '%s\n' "${root}${DEBIAN_SOURCES}"
+  fi
+  for f in "${METAL_REPAIR_OWNED_FILES[@]}"; do
+    guest_file_exists "${root}${f}" && printf '%s\n' "${root}${f}"
+  done
+  for entry in "${METAL_REPAIR_MATCHED_FILES[@]}"; do
+    src=${FILES}/${entry%%|*} dst=${root}${entry#*|}
+    [[ -f ${dst} && ! -L ${dst} ]] && cmp -s -- "${src}" "${dst}" && printf '%s\n' "${dst}"
+  done
+  if [[ -r ${root}/etc/clamav/clamd.conf ]] \
+      && grep -Fq '# Generated at apply time by setup-debian-workstation.sh:' "${root}/etc/clamav/clamd.conf" 2>/dev/null; then
+    printf '%s\n' "${root}/etc/clamav/clamd.conf"
+  fi
+  for entry in "${RTL_USB_FW[@]}"; do
+    name=${entry%%|*} sha=${entry#*|}
+    dst=${root}${RTL_USB_FW_DIR}/${name}
+    if rtl_usb_fw_is_ours "${dst}" "${sha}" \
+        && { [[ -n ${root} ]] || ! rtl_usb_fw_dpkg_owned "${RTL_USB_FW_DIR}/${name}"; }; then
+      printf '%s\n' "${dst}"
+    fi
+  done
+}
+
+# pulseaudio_needs_restore [root]: true when pipewire-pulse displaced a stock
+# pulseaudio install (pulseaudio left in rc state, or the image's user unit
+# wants pulseaudio.service while pulseaudio is absent).
+# shellcheck disable=SC2120
+pulseaudio_needs_restore() {
+  local root=${1:-} status=''
+  deb_installed pulseaudio && return 1
+  status=$(dpkg-query -W -f='${db:Status-Abbrev}\n' -- pulseaudio 2>/dev/null) || status=''
+  [[ ${status:0:2} == rc ]] && return 0
+  [[ -L ${root}/etc/systemd/user/default.target.wants/pulseaudio.service ]]
+}
+
+# android_managed_antigravity_present [root]: true if this script installed the
+# Linux Antigravity Desktop AppImage into /opt/Antigravity.
+# shellcheck disable=SC2120
+android_managed_antigravity_present() {
+  local root=${1:-} marker=${1:-}${ANTIGRAVITY_INSTALL_DIR}/.lan-ipxe-release
+  [[ -f ${marker} ]] && grep -Fxq "${MANAGED_BY}" "${marker}" 2>/dev/null
+}
+
+# repair_guest_from_metal: undoes a prior mis-detected bare-metal run inside a
+# guest (restores stock debian.sources, disables bare-metal services without
+# touching ssh.service, resets default.target to multi-user.target, removes
+# bare-metal files/firmware, and purges METAL_REPAIR_PURGE_PKGS while restoring
+# stock pulseaudio when displaced by pipewire-pulse).
+repair_guest_from_metal() {
+  local markers=() unit f entry src dst name sha pkg purge_args=() install_args=()
+  local need_repair=0 systemd_changed=0 dconf_removed=0
+  mapfile -t markers < <(guest_metal_markers)
+  if (( ${#markers[@]} )); then
+    need_repair=1
+  elif deb_installed gdm3 && [[ $(systemctl get-default 2>/dev/null) == graphical.target ]]; then
+    need_repair=1
+  else
+    for unit in clamav-media-scan.service aide-check.timer freon-sensors.service; do
+      if systemctl is-enabled --quiet "${unit}" 2>/dev/null; then
+        need_repair=1
+        break
+      fi
+    done
+  fi
+  if (( ! need_repair )); then
+    note "guest metal repair: clean (no bare-metal leftovers)"
+    return 0
+  fi
+
+  log "Repairing guest from a prior bare-metal run"
+  if [[ -r ${DEBIAN_SOURCES} ]] \
+      && head -n 1 "${DEBIAN_SOURCES}" 2>/dev/null \
+         | grep -Fq '# Installed by setup-debian-workstation.sh (bare metal'; then
+    render_guest_debian_sources "${CODENAME}" >"${WORK_DIR}/debian.sources"
+    put_file -s "${WORK_DIR}/debian.sources" "${DEBIAN_SOURCES}"
+    note "${DEBIAN_SOURCES}: restored standard Debian ${CODENAME} sources"
+  fi
+  for unit in "${METAL_REPAIR_SERVICES[@]}"; do
+    if systemctl is-enabled --quiet "${unit}" 2>/dev/null \
+        || systemctl is-active --quiet "${unit}" 2>/dev/null; then
+      sudo systemctl disable --now "${unit}" >/dev/null 2>&1 || true
+      systemd_changed=1
+      note "${unit}: disabled and stopped"
+    fi
+  done
+  if [[ $(systemctl get-default 2>/dev/null) == graphical.target ]]; then
+    sudo systemctl set-default multi-user.target >/dev/null 2>&1 \
+      || warn "could not restore default target to multi-user.target"
+    note "default target: restored to multi-user.target"
+  fi
+  for f in "${METAL_REPAIR_OWNED_FILES[@]}"; do
+    if sudo test -e "${f}" || sudo test -L "${f}"; then
+      sudo rm -f -- "${f}" || die "could not remove bare-metal file ${f}"
+      [[ ${f} == /etc/dconf/* ]] && dconf_removed=1
+      [[ ${f} == /etc/systemd/system/* ]] && systemd_changed=1
+      note "${f}: removed"
+    fi
+  done
+  for f in "${FIREWALLD_SERVICE_FILES[@]}"; do
+    dst=/etc/firewalld/services/${f}.xml
+    if sudo test -e "${dst}" || sudo test -L "${dst}"; then
+      sudo rm -f -- "${dst}" || die "could not remove ${dst}"
+      note "${dst}: removed"
+    fi
+  done
+  for entry in "${METAL_REPAIR_MATCHED_FILES[@]}"; do
+    src=${FILES}/${entry%%|*} dst=${entry#*|}
+    if [[ -f ${dst} && ! -L ${dst} ]] && cmp -s -- "${src}" "${dst}"; then
+      sudo rm -f -- "${dst}" || die "could not remove ${dst}"
+      [[ ${dst} == /etc/dconf/* ]] && dconf_removed=1
+      note "${dst}: removed"
+    fi
+  done
+  if [[ -f /etc/clamav/clamd.conf && ! -L /etc/clamav/clamd.conf ]] \
+      && grep -Fq '# Generated at apply time by setup-debian-workstation.sh:' /etc/clamav/clamd.conf 2>/dev/null; then
+    sudo rm -f -- /etc/clamav/clamd.conf || die "could not remove /etc/clamav/clamd.conf"
+    note "/etc/clamav/clamd.conf: removed"
+  fi
+  for entry in "${RTL_USB_FW[@]}"; do
+    name=${entry%%|*} sha=${entry#*|} dst=${RTL_USB_FW_DIR}/${name}
+    if rtl_usb_fw_is_ours "${dst}" "${sha}" && ! rtl_usb_fw_dpkg_owned "${dst}"; then
+      sudo rm -f -- "${dst}" || die "could not remove vendored firmware ${dst}"
+      note "${dst}: removed"
+    fi
+  done
+  if (( dconf_removed )) && command -v dconf >/dev/null 2>&1; then
+    sudo dconf update >/dev/null 2>&1 || true
+  fi
+  if (( systemd_changed )); then
+    sudo systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  for pkg in "${METAL_REPAIR_PURGE_PKGS[@]}"; do
+    deb_installed "${pkg}" && purge_args+=("${pkg}-")
+  done
+  if (( ${#purge_args[@]} )); then
+    if pulseaudio_needs_restore; then
+      install_args+=(pulseaudio)
+      note "pulseaudio: restoring stock audio server alongside bare-metal package purge"
+    fi
+    apt_get update || die "apt-get update failed during guest repair"
+    apt_get install --purge "${install_args[@]}" "${purge_args[@]}" \
+      || die "could not purge bare-metal packages from guest"
+    note "purged ${#purge_args[@]} bare-metal packages from guest"
+    GUEST_AUTOREMOVE_NEEDED=1
+  fi
+  GUEST_METAL_REPAIRED=1
+}
+
+# retire_android_guest_extras: cleans up host-duplicated desktop apps and
+# non-android workstation configs left by a prior bare-metal or pre-tailoring
+# run inside an Android/Googlebook guest.
+retire_android_guest_extras() {
+  local had_prior=0 pkg purge_args=()
+  (( GUEST_METAL_REPAIRED )) && had_prior=1
+  if android_managed_antigravity_present; then
+    had_prior=1
+    sudo rm -rf -- "${ANTIGRAVITY_INSTALL_DIR}" \
+      || die "could not remove ${ANTIGRAVITY_INSTALL_DIR}"
+    if [[ -L ${ANTIGRAVITY_COMMAND_LINK} \
+          && $(readlink -- "${ANTIGRAVITY_COMMAND_LINK}") == "${ANTIGRAVITY_INSTALL_DIR}/Antigravity.AppImage" ]]; then
+      sudo rm -f -- "${ANTIGRAVITY_COMMAND_LINK}"
+    fi
+    if [[ -f ${ANTIGRAVITY_DESKTOP_FILE} ]] \
+        && cmp -s -- "${FILES}/usr/share/applications/antigravity.desktop" "${ANTIGRAVITY_DESKTOP_FILE}"; then
+      sudo rm -f -- "${ANTIGRAVITY_DESKTOP_FILE}"
+    fi
+    [[ ! -f ${ANTIGRAVITY_ICON_FILE} ]] || sudo rm -f -- "${ANTIGRAVITY_ICON_FILE}"
+    note "Antigravity Desktop AppImage: retired (runs natively on the Android/Googlebook host; agy CLI kept)"
+  fi
+  if [[ -e ${APT_SOURCES_DIR}/workstation-google-chrome.sources ]]; then
+    had_prior=1
+    sudo rm -f -- "${APT_SOURCES_DIR}/workstation-google-chrome.sources"
+    note "${APT_SOURCES_DIR}/workstation-google-chrome.sources: removed"
+  fi
+  if [[ -e ${APT_KEYRING_DIR}/google-chrome.asc ]]; then
+    sudo rm -f -- "${APT_KEYRING_DIR}/google-chrome.asc"
+    note "${APT_KEYRING_DIR}/google-chrome.asc: removed"
+  fi
+  if [[ -f /etc/default/google-chrome && ! -L /etc/default/google-chrome ]] \
+      && cmp -s -- "${FILES}/etc/default/google-chrome" /etc/default/google-chrome; then
+    had_prior=1
+    sudo rm -f -- /etc/default/google-chrome
+    note "/etc/default/google-chrome: removed"
+  fi
+  if [[ -e /etc/apt/apt.conf.d/52-workstation-unattended-upgrades ]]; then
+    had_prior=1
+    sudo rm -f -- /etc/apt/apt.conf.d/52-workstation-unattended-upgrades
+    note "/etc/apt/apt.conf.d/52-workstation-unattended-upgrades: removed"
+  fi
+  if (( had_prior )); then
+    for pkg in "${ANDROID_REPAIR_PURGE_PKGS[@]}"; do
+      deb_installed "${pkg}" && purge_args+=("${pkg}")
+    done
+    if (( ${#purge_args[@]} )); then
+      apt_get purge "${purge_args[@]}" \
+        || die "could not purge non-android packages: ${purge_args[*]}"
+      note "purged host-duplicated/non-android packages: ${purge_args[*]}"
+      GUEST_AUTOREMOVE_NEEDED=1
+    fi
+  fi
+}
+
+# check_guest_repair_state: read-only drift report for leftover bare-metal or
+# retired android-guest artifacts.
+check_guest_repair_state() {
+  local marker
+  while IFS= read -r marker; do
+    [[ -n ${marker} ]] || continue
+    check_report DRIFT "guest bare-metal leftover ${marker} (repaired on apply)"
+  done < <(guest_metal_markers)
+  if deb_installed gdm3 && [[ $(systemctl get-default 2>/dev/null) == graphical.target ]]; then
+    check_report DRIFT "default target graphical.target with gdm3 installed (repaired to multi-user.target on apply)"
+  fi
+  if deb_installed pipewire-pulse && pulseaudio_needs_restore; then
+    check_report DRIFT "package pipewire-pulse displaced stock pulseaudio (repaired on apply)"
+  fi
+  if (( IS_ANDROID )); then
+    if android_managed_antigravity_present; then
+      check_report DRIFT "Antigravity Desktop AppImage at ${ANTIGRAVITY_INSTALL_DIR} (retired on apply; host provides it)"
+    fi
+    if [[ -e ${APT_SOURCES_DIR}/workstation-google-chrome.sources ]]; then
+      check_report DRIFT "file ${APT_SOURCES_DIR}/workstation-google-chrome.sources (retired on apply)"
+    fi
+    if [[ -f /etc/default/google-chrome ]] \
+        && cmp -s -- "${FILES}/etc/default/google-chrome" /etc/default/google-chrome; then
+      check_report DRIFT "file /etc/default/google-chrome (retired on apply)"
+    fi
+    if [[ -e /etc/apt/apt.conf.d/52-workstation-unattended-upgrades ]]; then
+      check_report DRIFT "file /etc/apt/apt.conf.d/52-workstation-unattended-upgrades (retired on apply)"
+    fi
+  fi
 }
 
 # antigravity_appimage_extract <image> <member> <dir>: extracts one AppImage
@@ -2937,11 +3438,13 @@ DISTRO_RUST_PKGS=(rustc cargo rust-clippy rustfmt rust-analyzer rust-src rust-gd
   rust-lldb rust-doc)
 ENVIRONMENT=metal
 IS_GUEST=0
+IS_ANDROID=0
 CODENAME=trixie
 COCKPIT_FILES_PKG=cockpit-files
 
-# resolve_environment: ENVIRONMENT/IS_GUEST from --guest (auto detects), and
-# CODENAME from os-release (trixie for a plan made on another system).
+# resolve_environment: ENVIRONMENT/IS_GUEST/IS_ANDROID from --guest (auto
+# detects), and CODENAME from os-release (trixie for a plan made on another
+# system).
 resolve_environment() {
   case ${GUEST} in
     auto) ENVIRONMENT=$(detect_environment) ;;
@@ -2949,6 +3452,7 @@ resolve_environment() {
     *) ENVIRONMENT=${GUEST} ;;
   esac
   if [[ ${ENVIRONMENT} == metal ]]; then IS_GUEST=0; else IS_GUEST=1; fi
+  if [[ ${ENVIRONMENT} == android ]]; then IS_ANDROID=1; else IS_ANDROID=0; fi
   read_os_release || true
   if [[ ${OS_ID} == debian && -n ${OS_CODENAME} ]]; then CODENAME=${OS_CODENAME}; else CODENAME=trixie; fi
   # cockpit-files reached Debian 13 through backports.
@@ -2964,22 +3468,35 @@ select_profile() {
   SELECTED_PKGS=("${PKGS[@]}")
   SELECTED_FLATPAKS=("${FLATPAKS[@]}")
   SELECTED_SERVICES=()
-  SELECTED_REPOS=(vscode google-chrome charm sing-box github-cli microsoft-prod wazuh)
-  SELECTED_TOOLS=(antigravity agy claude codex zed uv speedtest
+  SELECTED_REPOS=(vscode charm sing-box github-cli microsoft-prod wazuh)
+  SELECTED_TOOLS=(agy claude codex zed uv speedtest
     tributary balun switchworks crossdock carryout transom)
   FIREWALL_LAN_SERVICES=()
   # Config payloads as source under files/|destination (--check compares
   # content). Rendered files (debian.sources, /etc/clamav/clamd.conf, the
-  # workstation-lan zone, ossec.conf) have their own apply and check logic.
+  # workstation-lan zone, ossec.conf, ~/.config/weston.ini) have their own
+  # apply and check logic.
   MANAGED_FILES=(
-    "etc/default/google-chrome|/etc/default/google-chrome"
-    "etc/apt/apt.conf.d/52-workstation-unattended-upgrades|/etc/apt/apt.conf.d/52-workstation-unattended-upgrades"
     "bashrc|${HOME}/.bashrc"
     "vimrc|${HOME}/.vimrc"
     "etc/locale.conf|/etc/locale.conf"
     "etc/sysctl.d/99-inotify.conf|/etc/sysctl.d/99-inotify.conf"
     "etc/bash.bashrc|/etc/bash.bashrc"
   )
+  if (( ! IS_ANDROID )); then
+    SELECTED_PKGS+=("${PKGS_NON_ANDROID[@]}")
+    SELECTED_REPOS=(vscode google-chrome charm sing-box github-cli microsoft-prod wazuh)
+    SELECTED_TOOLS=(antigravity "${SELECTED_TOOLS[@]}")
+    MANAGED_FILES=(
+      "etc/default/google-chrome|/etc/default/google-chrome"
+      "etc/apt/apt.conf.d/52-workstation-unattended-upgrades|/etc/apt/apt.conf.d/52-workstation-unattended-upgrades"
+      "${MANAGED_FILES[@]}"
+    )
+  else
+    MANAGED_FILES+=(
+      "etc/profile.d/90-android-guest-caches.sh|/etc/profile.d/90-android-guest-caches.sh"
+    )
+  fi
   if (( IS_AMD64 )); then
     SELECTED_FLATPAKS+=("${FLATPAKS_AMD64[@]}")
   fi
@@ -3045,9 +3562,16 @@ print_plan() {
   printf 'Upgrades: %s\n' \
     "$( (( NO_UPGRADE )) && echo 'skipped (--no-upgrade)' || echo 'apt-get full-upgrade + flatpak update')"
   if (( IS_GUEST )); then
-    printf 'GUEST: the host owns the kernel, firmware, display, audio, network, firewall and boot;\n'
-    printf '       skipped here: Debian sources, GNOME/GDM, services, zram, firmware, ClamAV,\n'
-    printf '       firewalld, auditd, AIDE, Cockpit and automatic reboots\n'
+    printf 'GUEST: the host owns the kernel, firmware, display, audio, network, firewall, boot\n'
+    printf '       and host taskbar/Shelf pinning; skipped here: Debian sources, GNOME/GDM,\n'
+    printf '       services, zram, firmware, ClamAV, firewalld, auditd, AIDE, Cockpit and\n'
+    printf '       automatic reboots\n'
+    if (( IS_ANDROID )); then
+      printf '       Android/Googlebook tailoring: host-native Antigravity Desktop, Chrome and\n'
+      printf '       Chromium, USB/L2 tools, heavy media/cross-compile packages and background\n'
+      printf '       unattended-upgrades are skipped; caches target local ext4; Weston panel\n'
+      printf '       launchers are rendered into ~/.config/weston.ini\n'
+    fi
   fi
   printf 'PLAN: purge Lutris (~/Games and its settings stay); retire OpenCode (native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, its Flatpak; its config stays)\n'
   printf 'PLAN: remove other sources files for the repositories below (apt rejects one repository with two keys); stop at one that mixes them with other entries\n'
@@ -3064,8 +3588,9 @@ print_plan() {
   if [[ ${PROFILE} == full ]] && (( IS_AMD64 )); then
     printf 'PLAN: dpkg --add-architecture i386 (Steam and its 32-bit libraries)\n'
   fi
-  printf 'PLAN: debconf answers (VS Code keeps our sources file%s, unattended-upgrades on, en_US.UTF-8)\n' \
-    "$( (( IS_GUEST )) || echo ', clamav-daemon leaves clamd.conf to us')"
+  printf 'PLAN: debconf answers (VS Code keeps our sources file%s%s, en_US.UTF-8)\n' \
+    "$( (( IS_GUEST )) || echo ', clamav-daemon leaves clamd.conf to us')" \
+    "$( (( IS_ANDROID )) || echo ', unattended-upgrades on')"
   printf 'PLAN: CA-bundle symlinks %s -> %s\n' "${CA_BUNDLE_LINKS[*]}" "${CA_BUNDLE}"
   printf 'PLAN: replace installed distro Rust packages (%s) with rustup in one transaction\n' "${DISTRO_RUST_PKGS[*]}"
   printf 'PLAN: apt-get install %d packages:\n' "${#SELECTED_PKGS[@]}"
@@ -3092,8 +3617,18 @@ print_plan() {
   done
   printf "PLAN: divert Debian's /etc/bash.bashrc to %s; en_US.UTF-8 in /etc/locale.gen (locale-gen);\n" "${BASHRC_DIVERT}"
   printf '      /etc/default/locale linked to /etc/locale.conf (as Debian 13 relinks it at boot)\n'
-  printf 'PLAN: unattended-upgrades applies every update (%s)%s\n' "${UPDATE_TIMERS[*]}" \
-    "$( (( IS_GUEST )) && echo '; no automatic reboot in a guest' || echo ', rebooting when one needs it')"
+  if (( IS_ANDROID )); then
+    printf 'PLAN: unattended-upgrades: skipped in an android guest (avoid low-RAM / dpkg lock contention)\n'
+    printf 'PLAN: Weston panel launchers -> %s (managed fenced block; preserves stock [libinput]/[core]/[shell] and host taskbar pinning is host-owned)\n' "$(weston_ini_path)"
+  else
+    printf 'PLAN: unattended-upgrades applies every update (%s)%s\n' "${UPDATE_TIMERS[*]}" \
+      "$( (( IS_GUEST )) && echo '; no automatic reboot in a guest' || echo ', rebooting when one needs it')"
+  fi
+  if (( IS_GUEST )); then
+    printf 'PLAN: guest repair: if a prior run applied bare-metal defaults here, restore standard Debian sources,\n'
+    printf '      disable bare-metal services (keeping ssh.service), reset default.target to multi-user.target,\n'
+    printf '      purge bare-metal packages (restoring stock pulseaudio when displaced) and clean retired guest extras\n'
+  fi
   if (( ! IS_GUEST )); then
     printf 'PLAN: enable %d services:\n' "${#SELECTED_SERVICES[@]}"
     printf '  %s\n' "${SELECTED_SERVICES[@]}"
@@ -3365,7 +3900,15 @@ check_state() {
       check_report DRIFT "symlink ${dst}"
     fi
   done
-  check_unit_enabled "${UPDATE_TIMERS[@]}"
+  if (( IS_GUEST )); then
+    check_guest_repair_state
+  fi
+  if (( IS_ANDROID )); then
+    status=$(weston_ini_status)
+    [[ -z ${status} ]] || check_report "${status%% *}" "${status#* }"
+  else
+    check_unit_enabled "${UPDATE_TIMERS[@]}"
+  fi
   if (( ! IS_GUEST )); then
     for entry in "${RTL_USB_FW[@]}"; do
       name=${entry%%|*}
@@ -3486,6 +4029,14 @@ if (( ${#REPO_PREREQS[@]} )); then
   apt_get install "${REPO_PREREQS[@]}" || die "could not install ${REPO_PREREQS[*]}"
 fi
 
+#--- 0. Guest repair (prior mis-detected bare-metal / pre-tailoring run) ----
+if (( IS_GUEST )); then
+  repair_guest_from_metal
+fi
+if (( IS_ANDROID )); then
+  retire_android_guest_extras
+fi
+
 #--- 1. Repositories --------------------------------------------------------
 log "Repositories"
 retire_duplicate_apt_sources
@@ -3506,8 +4057,10 @@ for repo in "${SELECTED_REPOS[@]}"; do
   put_file -s "${FILES}/etc/apt/sources.list.d/workstation-${repo}.sources" \
     "${APT_SOURCES_DIR}/workstation-${repo}.sources"
 done
-# Chrome's package writes its own sources file unless this says not to.
-put_file -s "${FILES}/etc/default/google-chrome" /etc/default/google-chrome
+if (( ! IS_ANDROID )); then
+  # Chrome's package writes its own sources file unless this says not to.
+  put_file -s "${FILES}/etc/default/google-chrome" /etc/default/google-chrome
+fi
 preseed_debconf
 if [[ ${PROFILE} == full ]] && (( IS_AMD64 )); then
   if grep -Fxq i386 <<<"$(dpkg --print-foreign-architectures)"; then
@@ -3548,6 +4101,10 @@ apt_install_args=()
 (( ! NO_UPGRADE )) || apt_install_args+=(--no-upgrade)
 apt_get install "${apt_install_args[@]}" "${SELECTED_PKGS[@]}" \
   || die "could not install the package set"
+if (( GUEST_AUTOREMOVE_NEEDED )); then
+  log "Reclaiming orphaned dependencies from guest repair"
+  apt_get autoremove --purge || die "apt-get autoremove failed after guest repair"
+fi
 for required_command in base64 git jq od sha512sum; do
   command -v "${required_command}" >/dev/null \
     || die "release resolution requires ${required_command}"
@@ -3568,15 +4125,23 @@ fi
 
 #--- 4. Native developer tools ---------------------------------------------
 # --no-upgrade resolves upstream releases only when a tool is still missing.
-if (( ! NO_UPGRADE )) || ! tool_present antigravity || ! tool_present agy \
-    || ! tool_present zed; then
-  log "Resolving latest verified native developer-tool releases"
-  resolve_native_tool_releases
+if (( IS_ANDROID )); then
+  if (( ! NO_UPGRADE )) || ! tool_present agy || ! tool_present zed; then
+    log "Resolving latest verified native developer-tool releases (Android/Googlebook guest)"
+    resolve_android_native_tool_releases
+  fi
+  log "Antigravity CLI (Antigravity Desktop runs natively on the Android/Googlebook host)"
+  keep_installed agy || install_antigravity_cli
+else
+  if (( ! NO_UPGRADE )) || ! tool_present antigravity || ! tool_present agy \
+      || ! tool_present zed; then
+    log "Resolving latest verified native developer-tool releases"
+    resolve_native_tool_releases
+  fi
+  log "Antigravity 2.0+ desktop + CLI"
+  keep_installed antigravity || install_antigravity_desktop
+  keep_installed agy || install_antigravity_cli
 fi
-
-log "Antigravity 2.0+ desktop + CLI"
-keep_installed antigravity || install_antigravity_desktop
-keep_installed agy || install_antigravity_cli
 
 # Crush, which replaces both, is a package from Charm's signed repository
 # (step 3).
@@ -3606,7 +4171,11 @@ keep_installed zed || install_zed
 log "uv (verified official release)"
 keep_installed uv || install_uv
 
-for command_name in agy antigravity carryout claude code codex crossdock crush pwsh uv zed; do
+refresh_desktop_databases
+
+expected_commands=(agy carryout claude code codex crossdock crush pwsh uv zed)
+(( IS_ANDROID )) || expected_commands=(antigravity "${expected_commands[@]}")
+for command_name in "${expected_commands[@]}"; do
   PATH="${HOME}/.local/bin:${PATH}" command -v "${command_name}" >/dev/null \
     || die "expected workstation command is unavailable: ${command_name}"
 done
@@ -3687,6 +4256,9 @@ fi
 # file takes bash.bashrc's place and Debian's copy is diverted.
 ensure_bashrc_diversion
 put_file -s "${FILES}/etc/bash.bashrc" /etc/bash.bashrc
+if (( IS_ANDROID )); then
+  put_file -s "${FILES}/etc/profile.d/90-android-guest-caches.sh" /etc/profile.d/90-android-guest-caches.sh
+fi
 if (( IS_GUEST )); then
   note "zram and Realtek USB firmware: skipped in a ${ENVIRONMENT} guest (the host owns memory and hardware)"
 else
@@ -3703,19 +4275,23 @@ else
 fi
 
 #--- 9. Services ------------------------------------------------------------
-log "Automatic OS updates (unattended-upgrades: every available update)"
-put_file -s "${FILES}/etc/apt/apt.conf.d/52-workstation-unattended-upgrades" \
-  /etc/apt/apt.conf.d/52-workstation-unattended-upgrades
-if (( IS_GUEST )); then
-  # The host restarts the guest VM; an update never reboots it from inside.
-  note "automatic reboots: off in a ${ENVIRONMENT} guest"
+if (( IS_ANDROID )); then
+  log "Automatic OS updates: skipped in an android guest (avoid low-RAM / dpkg lock contention)"
 else
-  put_file -s "${FILES}/etc/apt/apt.conf.d/53-workstation-auto-reboot" \
-    /etc/apt/apt.conf.d/53-workstation-auto-reboot
+  log "Automatic OS updates (unattended-upgrades: every available update)"
+  put_file -s "${FILES}/etc/apt/apt.conf.d/52-workstation-unattended-upgrades" \
+    /etc/apt/apt.conf.d/52-workstation-unattended-upgrades
+  if (( IS_GUEST )); then
+    # The host restarts the guest VM; an update never reboots it from inside.
+    note "automatic reboots: off in a ${ENVIRONMENT} guest"
+  else
+    put_file -s "${FILES}/etc/apt/apt.conf.d/53-workstation-auto-reboot" \
+      /etc/apt/apt.conf.d/53-workstation-auto-reboot
+  fi
+  for unit in "${UPDATE_TIMERS[@]}"; do
+    enable_unit "${unit}"
+  done
 fi
-for unit in "${UPDATE_TIMERS[@]}"; do
-  enable_unit "${unit}"
-done
 
 if (( IS_GUEST )); then
   log "Services, ClamAV, firewall, auditd, AIDE: skipped in a ${ENVIRONMENT} guest (the host owns them)"
@@ -3996,6 +4572,13 @@ wazuh_service_action
 
 #--- 15. GNOME desktop and GDM ----------------------------------------------
 if (( IS_GUEST )); then
+  if (( IS_ANDROID )); then
+    log "Weston panel launchers ($(weston_ini_path))"
+    apply_weston_ini
+    note "host taskbar/dock pinning is owned by Android/Googlebook OS and must be pinned from the host"
+  else
+    note "ChromeOS Shelf pinning is owned by ChromeOS and must be pinned from the ChromeOS launcher"
+  fi
   log "Done (${ENVIRONMENT} guest). Open a new terminal for the prompt, PATH and locale."
   exit 0
 fi

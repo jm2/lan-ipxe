@@ -8,14 +8,66 @@ if [ -f /etc/bash.bashrc ]; then
     . /etc/bash.bashrc
 fi
 
-export ANDROID_SDK_ROOT="/opt/android-sdk"
-export ANDROID_NDK_HOME="/opt/android-ndk"
-export ANDROID_HOME="/opt/android-sdk"
-export JAVA_HOME="/usr/lib/jvm/default"
-export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
-MAKEFLAGS="--jobs=$(nproc)"
-export MAKEFLAGS
-export EDITOR="vi"
-export USE_CCACHE=1
+if [ -r /etc/profile.d/90-android-guest-caches.sh ]; then
+    # shellcheck disable=SC1091
+    . /etc/profile.d/90-android-guest-caches.sh
+fi
+
+if [ -z "${ANDROID_SDK_ROOT+x}" ] && [ -z "${ANDROID_HOME+x}" ]; then
+    if [ -d /opt/android-sdk ]; then
+        export ANDROID_SDK_ROOT="/opt/android-sdk"
+        export ANDROID_HOME="/opt/android-sdk"
+    elif [ -d "$HOME/Android/Sdk" ]; then
+        export ANDROID_SDK_ROOT="$HOME/Android/Sdk"
+        export ANDROID_HOME="$HOME/Android/Sdk"
+    fi
+elif [ -z "${ANDROID_SDK_ROOT+x}" ] && [ -n "${ANDROID_HOME:-}" ]; then
+    export ANDROID_SDK_ROOT="$ANDROID_HOME"
+elif [ -z "${ANDROID_HOME+x}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+    export ANDROID_HOME="$ANDROID_SDK_ROOT"
+fi
+
+if [ -z "${ANDROID_NDK_HOME+x}" ]; then
+    if [ -d /opt/android-ndk ]; then
+        export ANDROID_NDK_HOME="/opt/android-ndk"
+    elif [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "$ANDROID_SDK_ROOT/ndk-bundle" ]; then
+        export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk-bundle"
+    fi
+fi
+
+if [ -z "${JAVA_HOME+x}" ]; then
+    if [ -d /usr/lib/jvm/default ]; then
+        export JAVA_HOME="/usr/lib/jvm/default"
+    elif [ -d /usr/lib/jvm/default-java ]; then
+        export JAVA_HOME="/usr/lib/jvm/default-java"
+    fi
+fi
+
+_workstation_path="$HOME/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin"
+if [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+    _workstation_path="${_workstation_path}:${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin"
+fi
+export PATH="${_workstation_path}:$PATH"
+unset _workstation_path
+
+if [ -z "${MAKEFLAGS+x}" ]; then
+    _jobs=$(nproc 2>/dev/null || echo 1)
+    if [ -r /proc/meminfo ]; then
+        _mem_gib=$(awk '/^MemTotal:/ { printf "%d", int($2 / 1048576) }' /proc/meminfo)
+        if [ "${_mem_gib:-0}" -gt 0 ] && [ "$_mem_gib" -lt "$_jobs" ]; then
+            _jobs=$_mem_gib
+        fi
+    fi
+    [ "${_jobs:-0}" -ge 1 ] 2>/dev/null || _jobs=1
+    MAKEFLAGS="--jobs=${_jobs}"
+    export MAKEFLAGS
+    unset _jobs _mem_gib
+fi
+
+: "${EDITOR:=vi}"
+: "${USE_CCACHE:=1}"
+export EDITOR USE_CCACHE
 alias diff="colordiff -u"
-alias ssh="ssh -Y"
+if [ -n "${DISPLAY:-}" ]; then
+    alias ssh="ssh -Y"
+fi
