@@ -668,6 +668,7 @@ test_check_guest_scope() (
   done
   # Isolate from any real /etc leftovers on the host running this test.
   check_guest_repair_state() { :; }
+  unset XDG_CONFIG_HOME
 # shellcheck disable=SC2034  # read by the sourced check_state
   HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 PROFILE=core
   select_profile
