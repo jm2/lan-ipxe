@@ -624,14 +624,20 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   Chromium — keeping `agy` CLI), USB/L2 tools (`adb`, `fastboot`, `arp-scan`, `ndisc6`,
   `qdl`), heavy media/cross-compile packages and background unattended-upgrades, point
   high-churn tool caches at local `ext4` (`/etc/profile.d/90-android-guest-caches.sh`,
-  away from the `virtiofs` `/mnt/shared` mount), and merge Weston panel launchers as a
-  fenced block in `~/.config/weston.ini` (preserving Googlebook's stock `[libinput]`,
-  `[core]` and `[shell]` settings). Re-running in a guest that previously ran under
-  bare-metal detection automatically repairs it: restores standard Debian sources,
-  disables bare-metal services while keeping `ssh.service`, resets `default.target` to
-  `multi-user.target`, purges bare-metal packages (restoring stock `pulseaudio` when
-  displaced by `pipewire-pulse`), and retires host-duplicated desktop apps. Bare metal
-  (or an ordinary VM) also gets GNOME and GDM, Cockpit, zram, the Realtek USB firmware, rasdaemon and
+  away from the `virtiofs` `/mnt/shared` mount), expose Weston/Sommelier display sockets
+  and software Vulkan/Wayland Ozone defaults across login shells, non-login shells and
+  `systemd --user` (`/etc/profile.d/91-android-guest-display.sh` and
+  `/etc/systemd/user-environment-generators/90-android-guest-display`, staying out of
+  the way when `venus_enabled` or `gfxstream_enabled` is active), and merge 24×24 Weston
+  panel launchers as a fenced block in `~/.config/weston.ini` (preserving Googlebook's
+  stock `[libinput]`, `[core]` and `[shell]` settings). Re-running in a guest that
+  previously ran under bare-metal detection automatically repairs it (and resumes cleanly
+  if interrupted): restores standard Debian sources, disables bare-metal services while
+  keeping `ssh.service`, resets `default.target` to `multi-user.target`, purges
+  bare-metal packages (including `pipewire-audio`/`xdg-terminal-exec`, restoring stock
+  `pulseaudio` without pulling in `gnome-terminal`), and retires host-duplicated desktop
+  apps. Bare metal (or an ordinary VM) also gets GNOME and GDM, Cockpit, zram, the
+  Realtek USB firmware, rasdaemon and
   the same ClamAV/firewalld/auditd/AIDE layer as Fedora. `--profile full` is bare metal
   only; the games profiles are not ported, since game-packages publishes no apt
   repository.

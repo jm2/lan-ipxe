@@ -169,6 +169,10 @@ test_profile_selection() {
             || fail "${id}: android guest manages unattended-upgrades"
           grep -Fq 'files/etc/profile.d/90-android-guest-caches.sh -> /etc/profile.d/90-android-guest-caches.sh' <<<"${files}" \
             || fail "${id}: android guest omits local-ext4 cache profile"
+          grep -Fq 'files/etc/profile.d/91-android-guest-display.sh -> /etc/profile.d/91-android-guest-display.sh' <<<"${files}" \
+            || fail "${id}: android guest omits display profile"
+          grep -Fq 'files/etc/systemd/user-environment-generators/90-android-guest-display -> /etc/systemd/user-environment-generators/90-android-guest-display' <<<"${files}" \
+            || fail "${id}: android guest omits systemd user display generator"
           [[ ${out} == *'Weston panel launchers ->'* ]] \
             || fail "${id}: android guest omits Weston panel launchers"
           [[ ${out} == *'unattended-upgrades: skipped in an android guest'* ]] \
@@ -182,8 +186,10 @@ test_profile_selection() {
           for item in etc/default/google-chrome etc/apt/apt.conf.d/52-workstation-unattended-upgrades; do
             grep -Fq "files/${item} -> " <<<"${files}" || fail "${id}: managed files omit ${item}"
           done
-          ! grep -Fq '90-android-guest-caches.sh' <<<"${files}" \
-            || fail "${id}: non-android environment installs 90-android-guest-caches.sh"
+          for item in 90-android-guest-caches.sh 91-android-guest-display.sh 90-android-guest-display; do
+            ! grep -Fq "${item}" <<<"${files}" \
+              || fail "${id}: non-android environment installs ${item}"
+          done
         fi
         if [[ ${arch} == x86_64 ]]; then
           has_line com.google.AndroidStudio "${flatpaks}" || fail "${id}: omits Android Studio"
@@ -673,7 +679,7 @@ test_check_guest_scope() (
   HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 PROFILE=core
   select_profile
   out=$(check_state) && fail 'a bare system reported converged'
-  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB' weston.ini 90-android-guest-caches.sh; do
+  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB' weston.ini 90-android-guest-caches.sh 91-android-guest-display.sh 90-android-guest-display; do
     ! grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check reports ${item}"
   done
   for item in 'package google-chrome-stable' 'tool antigravity' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
@@ -690,7 +696,10 @@ test_check_guest_scope() (
     ! grep -Fq -- "${item}" <<<"${out}" || fail "an android check reports ${item}"
   done
   for item in 'tool agy' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
-      'file /etc/profile.d/90-android-guest-caches.sh' "file ${HOME}/.config/weston.ini (managed launcher block)" \
+      'file /etc/profile.d/90-android-guest-caches.sh' \
+      'file /etc/profile.d/91-android-guest-display.sh' \
+      'file /etc/systemd/user-environment-generators/90-android-guest-display' \
+      "file ${HOME}/.config/weston.ini (managed launcher block)" \
       'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
     grep -Fq -- "${item}" <<<"${out}" || fail "an android check omits ${item}"
   done
@@ -720,7 +729,7 @@ test_weston_ini() (
   : >"${root}/usr/share/pixmaps/vscode.png"
   : >"${home}/.local/zed.app/share/icons/hicolor/512x512/apps/zed.png"
   HOME=${home}
-  unset XDG_CONFIG_HOME
+  unset XDG_CONFIG_HOME XDG_DATA_HOME
   cat >"${home}/.config/weston.ini" <<'STOCK'
 [libinput]
 enable-tap=true
@@ -740,12 +749,20 @@ STOCK
   grep -Fxq 'path=/usr/bin/weston-terminal' <<<"${out}" || fail 'weston.ini missing weston-terminal'
   grep -Fxq 'path=/usr/bin/code' <<<"${out}" || fail 'weston.ini missing VS Code'
   grep -Fxq "path=${home}/.local/bin/zed" <<<"${out}" || fail 'weston.ini missing Zed'
+  grep -Fxq 'icon=/usr/share/pixmaps/vscode.png' <<<"${out}" || fail 'weston.ini fallback icon for VS Code missing'
   ! grep -Fq '/usr/bin/balun' <<<"${out}" || fail 'weston.ini included absent balun'
+  # Once a 24x24 scaled icon exists, render_weston_ini_merged prefers it.
+  mkdir -p "${home}/.local/share/lan-ipxe/weston-icons"
+  : >"${home}/.local/share/lan-ipxe/weston-icons/vscode.png"
+  out=$(render_weston_ini_merged "${home}/.config/weston.ini" "${root}")
+  grep -Fxq "icon=${home}/.local/share/lan-ipxe/weston-icons/vscode.png" <<<"${out}" \
+    || fail 'weston.ini did not prefer scaled 24x24 VS Code icon'
   # Re-merging an already-merged file is byte-for-byte idempotent.
   printf '%s\n' "${out}" >"${home}/.config/weston.ini"
   [[ $(render_weston_ini_merged "${home}/.config/weston.ini" "${root}") == "${out}" ]] \
     || fail 'weston.ini fenced block merge is not idempotent'
-  # Live apply + status check.
+  # Live apply + status check (stub systemctl so test never restarts live weston).
+  systemctl() { return 1; }
 # shellcheck disable=SC2034  # read by apply_weston_ini
   WORK_DIR=${TEST_ROOT}/weston-work
   mkdir -p "${WORK_DIR}"
@@ -810,10 +827,86 @@ test_guest_metal_repair() (
   ! pulseaudio_needs_restore "${root}" || fail 'absent pulseaudio without user unit flagged'
   ln -s /usr/lib/systemd/user/pulseaudio.service "${root}/etc/systemd/user/default.target.wants/pulseaudio.service"
   pulseaudio_needs_restore "${root}" || fail 'image-wanted pulseaudio not flagged for restore'
+  # pipewire-audio and xdg-terminal-exec must be purged so pipewire-pulse is
+  # released cleanly and removing ptyxis never pulls in gnome-terminal.
+  for item in pipewire-audio xdg-terminal-exec gdm3 gnome-core gnome-shell; do
+    [[ " ${METAL_REPAIR_PURGE_PKGS[*]} " == *" ${item} "* ]] \
+      || fail "METAL_REPAIR_PURGE_PKGS omits ${item}"
+  done
+  # Resumable repair: detects leftover metal packages after debian.sources was
+  # already restored (or when 2+ sentinel metal packages are co-installed).
+  dpkg-query() { [[ ${*: -1} == gdm3 ]] && printf 'ii \n'; }
+  guest_metal_packages_present "${root}" || fail 'leftover gdm3 after restored debian.sources not detected'
+  rm -f "${root}/etc/apt/sources.list.d/debian.sources"
+  ! guest_metal_packages_present "${root}" || fail 'single sentinel without restored debian.sources flagged'
+  dpkg-query() {
+    case ${*: -1} in
+      gdm3|gnome-core) printf 'ii \n' ;;
+      *) return 1 ;;
+    esac
+  }
+  guest_metal_packages_present "${root}" || fail 'co-installed gdm3+gnome-core not detected'
   # Managed Antigravity desktop detection.
   ! android_managed_antigravity_present "${root}" || fail 'absent Antigravity marker detected'
   printf '%s\n' "${MANAGED_BY}" >"${root}/opt/Antigravity/.lan-ipxe-release"
   android_managed_antigravity_present "${root}" || fail 'managed Antigravity desktop not detected'
+)
+
+# Android guest display env script + systemd user-environment generator:
+# discovers Weston/Sommelier sockets, exports software Vulkan/OpenGL fallback
+# when hardware GPU flags are absent, and stays out of the way when venus or
+# gfxstream is enabled.
+test_android_display_env() (
+  local root=${TEST_ROOT}/disp runtime x11 cmdline icd out
+  runtime=${root}/run x11=${root}/x11 cmdline=${root}/cmdline icd=${root}/lvp_icd.json
+  mkdir -p "${runtime}" "${x11}"
+  printf 'panic=-1 root=/dev/vda1\n' >"${cmdline}"
+  : >"${icd}"
+  python3 -c 'import socket, sys
+for p in sys.argv[1:]:
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(p)
+' "${runtime}/wayland-0" "${x11}/X0"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${root}" XDG_RUNTIME_DIR="${runtime}" \
+    ANDROID_GUEST_CMDLINE="${cmdline}" ANDROID_GUEST_X11_DIR="${x11}" ANDROID_GUEST_LVP_ICD="${icd}" \
+    bash --noprofile --norc -c '
+      . "'"${REPO_ROOT}/files/etc/profile.d/91-android-guest-display.sh"'"
+      printf "W=%s\nD=%s\nO=%s\nSW=%s\nVK=%s\n" \
+        "${WAYLAND_DISPLAY:-}" "${DISPLAY:-}" "${ELECTRON_OZONE_PLATFORM_HINT:-}" \
+        "${LIBGL_ALWAYS_SOFTWARE:-}" "${VK_ICD_FILENAMES:-}"
+    ')
+  grep -Fxq 'W=wayland-0' <<<"${out}" || fail "display script WAYLAND_DISPLAY: ${out}"
+  grep -Fxq 'D=:0' <<<"${out}" || fail "display script DISPLAY: ${out}"
+  grep -Fxq 'O=auto' <<<"${out}" || fail "display script OZONE: ${out}"
+  grep -Fxq 'SW=1' <<<"${out}" || fail "display script LIBGL_ALWAYS_SOFTWARE: ${out}"
+  grep -Fxq "VK=${icd}" <<<"${out}" || fail "display script VK_ICD_FILENAMES: ${out}"
+  # Sommelier wayland-proxy-0 wins over Weston wayland-0 when present, and
+  # venus_enabled suppresses software rendering overrides.
+  python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "${runtime}/wayland-proxy-0"
+  printf 'panic=-1 wayland_bridge venus_enabled\n' >"${cmdline}"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${root}" XDG_RUNTIME_DIR="${runtime}" \
+    ANDROID_GUEST_CMDLINE="${cmdline}" ANDROID_GUEST_X11_DIR="${x11}" ANDROID_GUEST_LVP_ICD="${icd}" \
+    bash --noprofile --norc -c '
+      . "'"${REPO_ROOT}/files/etc/profile.d/91-android-guest-display.sh"'"
+      printf "W=%s\nSW=%s\nVK=%s\n" "${WAYLAND_DISPLAY:-}" "${LIBGL_ALWAYS_SOFTWARE:-}" "${VK_ICD_FILENAMES:-}"
+    ')
+  grep -Fxq 'W=wayland-proxy-0' <<<"${out}" || fail "wayland-proxy-0 not preferred: ${out}"
+  grep -Fxq 'SW=' <<<"${out}" || fail "venus_enabled got LIBGL_ALWAYS_SOFTWARE: ${out}"
+  grep -Fxq 'VK=' <<<"${out}" || fail "venus_enabled got lvp VK_ICD_FILENAMES: ${out}"
+  # systemd user-environment generator matches both modes.
+  printf 'panic=-1 root=/dev/vda1\n' >"${cmdline}"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${root}" \
+    ANDROID_GUEST_CMDLINE="${cmdline}" ANDROID_GUEST_LVP_ICD="${icd}" \
+    bash "${REPO_ROOT}/files/etc/systemd/user-environment-generators/90-android-guest-display")
+  grep -Fxq "PATH=${root}/.local/bin:/usr/bin:/bin" <<<"${out}" || fail "generator PATH: ${out}"
+  grep -Fxq 'ELECTRON_OZONE_PLATFORM_HINT=auto' <<<"${out}" || fail "generator OZONE: ${out}"
+  grep -Fxq 'LIBGL_ALWAYS_SOFTWARE=1' <<<"${out}" || fail "generator software GL: ${out}"
+  grep -Fxq "VK_ICD_FILENAMES=${icd}" <<<"${out}" || fail "generator VK_ICD: ${out}"
+  printf 'panic=-1 gfxstream_enabled\n' >"${cmdline}"
+  out=$(env -i PATH=/usr/bin:/bin HOME="${root}" \
+    ANDROID_GUEST_CMDLINE="${cmdline}" ANDROID_GUEST_LVP_ICD="${icd}" \
+    bash "${REPO_ROOT}/files/etc/systemd/user-environment-generators/90-android-guest-display")
+  ! grep -Fq 'LIBGL_ALWAYS_SOFTWARE' <<<"${out}" || fail "generator set software GL under gfxstream: ${out}"
 )
 
 # Shared bashrc respects explicit overrides, caps MAKEFLAGS, avoids ssh -Y
@@ -1038,6 +1131,8 @@ test_weston_ini
 printf 'PASS Android/Googlebook Weston panel launchers (~/.config/weston.ini fenced merge)\n'
 test_guest_metal_repair
 printf 'PASS guest repair from prior mis-detected bare-metal run (keeping ssh/stock pkgs)\n'
+test_android_display_env
+printf 'PASS Android guest display env script and systemd user-environment generator\n'
 test_bashrc_env
 printf 'PASS shared bashrc env guards and Android guest ext4 cache profile\n'
 test_wazuh_hold

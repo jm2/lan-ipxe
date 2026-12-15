@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Installed by setup-debian-workstation.sh in Android Terminal / Googlebook
+# guests. Populates systemd --user (including weston.service and apps launched
+# from Weston's panel) with ~/.local/bin in PATH, Wayland Ozone for Electron,
+# and software Vulkan/OpenGL fallback when hardware GPU flags are absent.
+set -euo pipefail
+
+cmdline=${ANDROID_GUEST_CMDLINE:-/proc/cmdline}
+lvp_icd=${ANDROID_GUEST_LVP_ICD:-/usr/share/vulkan/icd.d/lvp_icd.json}
+
+if [[ -n ${HOME:-} ]]; then
+  case ":${PATH:-}:" in
+    *":${HOME}/.local/bin:"*) ;;
+    *) printf 'PATH=%s/.local/bin:%s\n' "${HOME}" "${PATH:-/usr/local/bin:/usr/bin:/bin}" ;;
+  esac
+fi
+
+printf 'ELECTRON_OZONE_PLATFORM_HINT=auto\n'
+
+if [[ -r ${cmdline} ]] \
+    && ! grep -Eq '(^|[[:space:]])(venus_enabled|gfxstream_enabled)([[:space:]]|$)' "${cmdline}" 2>/dev/null; then
+  printf 'MESA_LOADER_DRIVER_OVERRIDE=zink\n'
+  printf 'LIBGL_ALWAYS_SOFTWARE=1\n'
+  if [[ -f ${lvp_icd} ]]; then
+    printf 'VK_ICD_FILENAMES=%s\n' "${lvp_icd}"
+    printf 'VK_DRIVER_FILES=%s\n' "${lvp_icd}"
+  fi
+fi

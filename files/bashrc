@@ -13,6 +13,11 @@ if [ -r /etc/profile.d/90-android-guest-caches.sh ]; then
     . /etc/profile.d/90-android-guest-caches.sh
 fi
 
+if [ -r /etc/profile.d/91-android-guest-display.sh ]; then
+    # shellcheck disable=SC1091
+    . /etc/profile.d/91-android-guest-display.sh
+fi
+
 if [ -z "${ANDROID_SDK_ROOT+x}" ] && [ -z "${ANDROID_HOME+x}" ]; then
     if [ -d /opt/android-sdk ]; then
         export ANDROID_SDK_ROOT="/opt/android-sdk"

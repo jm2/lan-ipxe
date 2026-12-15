@@ -1606,19 +1606,49 @@ refresh_desktop_databases() {
 # inside the Terminal's Display activity. Googlebook's image already ships
 # ~/.config/weston.ini with [libinput]/[core]/[shell] settings, so only a
 # fenced block is managed and everything outside it is preserved untouched.
+# Weston's 32px panel draws launcher PNGs at native size, so 24x24 icons are
+# used directly when packaged and oversized PNGs (VS Code 1024x1024, Zed
+# 512x512) are cached at 24x24 under ~/.local/share/lan-ipxe/weston-icons.
 WESTON_INI_BEGIN='# BEGIN lan-ipxe weston launchers'
 WESTON_INI_END='# END lan-ipxe weston launchers'
+# Each entry: binary|preferred-24px-icon|fallback-icon|launcher-path
 WESTON_LAUNCHERS=(
-  '/usr/bin/weston-terminal|/usr/share/weston/terminal.png|/usr/bin/weston-terminal'
-  '/usr/bin/code|/usr/share/pixmaps/vscode.png|/usr/bin/code'
-  '@HOME@/.local/bin/zed|@HOME@/.local/zed.app/share/icons/hicolor/512x512/apps/zed.png|@HOME@/.local/bin/zed'
-  '/usr/bin/tributary|/usr/share/icons/hicolor/48x48/apps/io.github.jm2.tributary.png|/usr/bin/tributary'
-  '/usr/bin/balun|/usr/share/icons/hicolor/48x48/apps/io.github.jm2.Balun.png|/usr/bin/balun'
-  '/usr/bin/flatpak|/var/lib/flatpak/exports/share/icons/hicolor/48x48/apps/io.github.jm2.Transom.png|/usr/bin/flatpak run io.github.jm2.Transom'
+  '/usr/bin/weston-terminal|/usr/share/weston/terminal.png|/usr/share/weston/terminal.png|/usr/bin/weston-terminal'
+  '/usr/bin/code|@WESTON_ICONS@/vscode.png|/usr/share/pixmaps/vscode.png|/usr/bin/code'
+  '@HOME@/.local/bin/zed|@WESTON_ICONS@/zed.png|@HOME@/.local/zed.app/share/icons/hicolor/512x512/apps/zed.png|@HOME@/.local/bin/zed'
+  '/usr/bin/tributary|/usr/share/icons/hicolor/24x24/apps/io.github.jm2.tributary.png|/usr/share/icons/hicolor/48x48/apps/io.github.jm2.tributary.png|/usr/bin/tributary'
+  '/usr/bin/balun|/usr/share/icons/hicolor/24x24/apps/io.github.jm2.Balun.png|/usr/share/icons/hicolor/48x48/apps/io.github.jm2.Balun.png|/usr/bin/balun'
+  '/usr/bin/flatpak|/var/lib/flatpak/exports/share/icons/hicolor/24x24/apps/io.github.jm2.Transom.png|/var/lib/flatpak/exports/share/icons/hicolor/48x48/apps/io.github.jm2.Transom.png|/usr/bin/flatpak run io.github.jm2.Transom'
 )
+WESTON_ENV_CHANGED=0
 
 weston_ini_path() {
   printf '%s/weston.ini\n' "${XDG_CONFIG_HOME:-${HOME}/.config}"
+}
+
+weston_icons_dir() {
+  printf '%s/lan-ipxe/weston-icons\n' "${XDG_DATA_HOME:-${HOME}/.local/share}"
+}
+
+# prepare_weston_icons: scales oversized launcher PNGs (VS Code, Zed) down to
+# 24x24 so Weston's 32px top panel renders them cleanly without clipping.
+prepare_weston_icons() {
+  local icons_dir entry _bin pref src real_src
+  command -v convert >/dev/null 2>&1 || return 0
+  icons_dir=$(weston_icons_dir)
+  for entry in "${WESTON_LAUNCHERS[@]}"; do
+    IFS='|' read -r _bin pref src _ <<<"${entry}"
+    [[ ${pref} == @WESTON_ICONS@/* ]] || continue
+    pref=${pref//@WESTON_ICONS@/${icons_dir}}
+    src=${src//@HOME@/${HOME}}
+    real_src=${src}
+    [[ -f ${real_src} ]] || continue
+    if [[ ! -f ${pref} || ${real_src} -nt ${pref} ]]; then
+      install -d -- "${icons_dir}"
+      convert "${real_src}" -resize 24x24 "${pref}" 2>/dev/null \
+        || warn "could not scale Weston panel icon ${real_src}"
+    fi
+  done
 }
 
 # render_weston_launchers [root]: prints the fenced [launcher] block for every
@@ -1626,19 +1656,30 @@ weston_ini_path() {
 # The optional root is a test seam.
 # shellcheck disable=SC2120
 render_weston_launchers() {
-  local root=${1:-} entry bin icon cmd real_bin real_icon
+  local root=${1:-} icons_dir entry bin pref fallback cmd real_bin real_pref real_fallback chosen
+  icons_dir=$(weston_icons_dir)
   printf '%s\n' "${WESTON_INI_BEGIN}"
   printf '# Managed by setup-debian-workstation.sh (panel launchers for Android\n'
   printf '# Terminal / Googlebook Weston). Host taskbar pinning is host-owned.\n'
   for entry in "${WESTON_LAUNCHERS[@]}"; do
-    IFS='|' read -r bin icon cmd <<<"${entry}"
+    IFS='|' read -r bin pref fallback cmd <<<"${entry}"
     bin=${bin//@HOME@/${HOME}}
-    icon=${icon//@HOME@/${HOME}}
+    pref=${pref//@WESTON_ICONS@/${icons_dir}}
+    pref=${pref//@HOME@/${HOME}}
+    fallback=${fallback//@HOME@/${HOME}}
     cmd=${cmd//@HOME@/${HOME}}
     if [[ ${bin} == "${HOME}"/* ]]; then real_bin=${bin}; else real_bin=${root}${bin}; fi
-    if [[ ${icon} == "${HOME}"/* ]]; then real_icon=${icon}; else real_icon=${root}${icon}; fi
-    [[ -x ${real_bin} && -f ${real_icon} ]] || continue
-    printf '\n[launcher]\nicon=%s\npath=%s\n' "${icon}" "${cmd}"
+    if [[ ${pref} == "${HOME}"/* || ${pref} == "${icons_dir}"/* ]]; then real_pref=${pref}; else real_pref=${root}${pref}; fi
+    if [[ ${fallback} == "${HOME}"/* ]]; then real_fallback=${fallback}; else real_fallback=${root}${fallback}; fi
+    [[ -x ${real_bin} ]] || continue
+    if [[ -f ${real_pref} ]]; then
+      chosen=${pref}
+    elif [[ -f ${real_fallback} ]]; then
+      chosen=${fallback}
+    else
+      continue
+    fi
+    printf '\n[launcher]\nicon=%s\npath=%s\n' "${chosen}" "${cmd}"
   done
   printf '%s\n' "${WESTON_INI_END}"
 }
@@ -1666,14 +1707,24 @@ render_weston_ini_merged() {
 }
 
 apply_weston_ini() {
-  local dest rendered=${WORK_DIR}/weston.ini
+  local dest rendered=${WORK_DIR}/weston.ini weston_changed=0
   dest=$(weston_ini_path)
   if [[ -L ${dest} ]]; then
     note "${dest}: symlink; kept untouched"
     return 0
   fi
+  prepare_weston_icons
   render_weston_ini_merged "${dest}" >"${rendered}"
   put_file "${rendered}" "${dest}" 0644
+  (( PUT_FILE_CHANGED )) && weston_changed=1
+  if (( weston_changed || WESTON_ENV_CHANGED )) \
+      && command -v systemctl >/dev/null 2>&1 \
+      && systemctl --user is-active --quiet weston.service 2>/dev/null; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    if systemctl --user restart weston.service >/dev/null 2>&1; then
+      note "weston.service: restarted to apply updated panel launchers and display environment"
+    fi
+  fi
 }
 
 weston_ini_status() {
@@ -1698,15 +1749,23 @@ METAL_REPAIR_PURGE_PKGS=(
   cockpit cockpit-files cockpit-machines cockpit-networkmanager
   cockpit-packagekit cockpit-podman cockpit-sosreport cockpit-storaged
   cron cups cups-pk-helper dconf-cli desktop-base efibootmgr firewalld
-  firmware-sof-signed gdm3 gnome-core gnome-icon-theme
-  gnome-shell-extension-appindicator gnome-shell-extension-apps-menu
-  gnome-shell-extension-dashtodock gnome-shell-extension-desktop-icons-ng
-  gnome-shell-extension-freon gnome-shell-extension-places-menu
-  gnome-shell-extension-prefs gnome-shell-extension-system-monitor
-  gnome-software-plugin-flatpak gnome-text-editor gnome-tweaks gparted
-  linux-perf lm-sensors mstflint network-manager pipewire pipewire-alsa
+  firmware-sof-signed gdm3 gnome-core gnome-icon-theme gnome-session
+  gnome-shell gnome-shell-extension-appindicator
+  gnome-shell-extension-apps-menu gnome-shell-extension-dashtodock
+  gnome-shell-extension-desktop-icons-ng gnome-shell-extension-freon
+  gnome-shell-extension-places-menu gnome-shell-extension-prefs
+  gnome-shell-extension-system-monitor gnome-software-plugin-flatpak
+  gnome-text-editor gnome-tweaks gparted linux-perf lm-sensors mstflint
+  nautilus network-manager pipewire pipewire-alsa pipewire-audio
   pipewire-pulse ptyxis qemu-user qemu-user-binfmt rasdaemon seahorse
   system-config-printer udisks2-lvm2 wireplumber wpasupplicant
+  xdg-terminal-exec
+)
+# Unmistakable bare-metal workstation packages whose co-presence in a guest
+# proves an earlier bare-metal run even if file markers were already cleaned.
+METAL_REPAIR_SENTINEL_PKGS=(
+  gdm3 gnome-core clamav-daemon firewalld auditd aide cockpit
+  network-manager rasdaemon
 )
 # Bare-metal services to disable when repairing a guest (never ssh.service!).
 METAL_REPAIR_SERVICES=(
@@ -1847,6 +1906,33 @@ android_managed_antigravity_present() {
   [[ -f ${marker} ]] && grep -Fxq "${MANAGED_BY}" "${marker}" 2>/dev/null
 }
 
+# guest_metal_packages_present [root]: true when bare-metal packages from a
+# prior mis-detected metal run are still installed (even if an earlier repair
+# already removed the file markers and restored debian.sources).
+# shellcheck disable=SC2120
+guest_metal_packages_present() {
+  local root=${1:-} pkg count=0
+  if deb_installed pipewire-pulse && pulseaudio_needs_restore "${root}"; then
+    return 0
+  fi
+  if [[ -r ${root}${DEBIAN_SOURCES} ]] \
+      && head -n 1 "${root}${DEBIAN_SOURCES}" 2>/dev/null \
+         | grep -Fq '# Restored by setup-debian-workstation.sh'; then
+    for pkg in "${METAL_REPAIR_PURGE_PKGS[@]}"; do
+      if deb_installed "${pkg}"; then
+        return 0
+      fi
+    done
+  fi
+  for pkg in "${METAL_REPAIR_SENTINEL_PKGS[@]}"; do
+    if deb_installed "${pkg}"; then
+      (( count += 1 ))
+      (( count >= 2 )) && return 0
+    fi
+  done
+  return 1
+}
+
 # repair_guest_from_metal: undoes a prior mis-detected bare-metal run inside a
 # guest (restores stock debian.sources, disables bare-metal services without
 # touching ssh.service, resets default.target to multi-user.target, removes
@@ -1857,6 +1943,8 @@ repair_guest_from_metal() {
   local need_repair=0 systemd_changed=0 dconf_removed=0
   mapfile -t markers < <(guest_metal_markers)
   if (( ${#markers[@]} )); then
+    need_repair=1
+  elif guest_metal_packages_present; then
     need_repair=1
   elif deb_installed gdm3 && [[ $(systemctl get-default 2>/dev/null) == graphical.target ]]; then
     need_repair=1
@@ -1935,8 +2023,14 @@ repair_guest_from_metal() {
   if (( systemd_changed )); then
     sudo systemctl daemon-reload >/dev/null 2>&1 || true
   fi
+  if (( IS_ANDROID )) && [[ -e ${APT_SOURCES_DIR}/workstation-google-chrome.sources ]]; then
+    sudo rm -f -- "${APT_SOURCES_DIR}/workstation-google-chrome.sources"
+    note "${APT_SOURCES_DIR}/workstation-google-chrome.sources: removed"
+  fi
   for pkg in "${METAL_REPAIR_PURGE_PKGS[@]}"; do
-    deb_installed "${pkg}" && purge_args+=("${pkg}-")
+    if deb_installed "${pkg}"; then
+      purge_args+=("${pkg}-")
+    fi
   done
   if (( ${#purge_args[@]} )); then
     if pulseaudio_needs_restore; then
@@ -1944,7 +2038,7 @@ repair_guest_from_metal() {
       note "pulseaudio: restoring stock audio server alongside bare-metal package purge"
     fi
     apt_get update || die "apt-get update failed during guest repair"
-    apt_get install --purge "${install_args[@]}" "${purge_args[@]}" \
+    apt_get install --no-install-recommends --purge "${install_args[@]}" "${purge_args[@]}" \
       || die "could not purge bare-metal packages from guest"
     note "purged ${#purge_args[@]} bare-metal packages from guest"
     GUEST_AUTOREMOVE_NEEDED=1
@@ -1995,7 +2089,9 @@ retire_android_guest_extras() {
   fi
   if (( had_prior )); then
     for pkg in "${ANDROID_REPAIR_PURGE_PKGS[@]}"; do
-      deb_installed "${pkg}" && purge_args+=("${pkg}")
+      if deb_installed "${pkg}"; then
+        purge_args+=("${pkg}")
+      fi
     done
     if (( ${#purge_args[@]} )); then
       apt_get purge "${purge_args[@]}" \
@@ -2009,11 +2105,21 @@ retire_android_guest_extras() {
 # check_guest_repair_state: read-only drift report for leftover bare-metal or
 # retired android-guest artifacts.
 check_guest_repair_state() {
-  local marker
+  local marker pkg metal_pkgs=()
   while IFS= read -r marker; do
     [[ -n ${marker} ]] || continue
     check_report DRIFT "guest bare-metal leftover ${marker} (repaired on apply)"
   done < <(guest_metal_markers)
+  if guest_metal_packages_present; then
+    for pkg in "${METAL_REPAIR_PURGE_PKGS[@]}"; do
+      if deb_installed "${pkg}"; then
+        metal_pkgs+=("${pkg}")
+      fi
+    done
+    if (( ${#metal_pkgs[@]} )); then
+      check_report DRIFT "guest bare-metal packages installed (${#metal_pkgs[@]}: ${metal_pkgs[*]:0:6}...) (purged on apply)"
+    fi
+  fi
   if deb_installed gdm3 && [[ $(systemctl get-default 2>/dev/null) == graphical.target ]]; then
     check_report DRIFT "default target graphical.target with gdm3 installed (repaired to multi-user.target on apply)"
   fi
@@ -3495,6 +3601,8 @@ select_profile() {
   else
     MANAGED_FILES+=(
       "etc/profile.d/90-android-guest-caches.sh|/etc/profile.d/90-android-guest-caches.sh"
+      "etc/profile.d/91-android-guest-display.sh|/etc/profile.d/91-android-guest-display.sh"
+      "etc/systemd/user-environment-generators/90-android-guest-display|/etc/systemd/user-environment-generators/90-android-guest-display"
     )
   fi
   if (( IS_AMD64 )); then
@@ -4258,6 +4366,9 @@ ensure_bashrc_diversion
 put_file -s "${FILES}/etc/bash.bashrc" /etc/bash.bashrc
 if (( IS_ANDROID )); then
   put_file -s "${FILES}/etc/profile.d/90-android-guest-caches.sh" /etc/profile.d/90-android-guest-caches.sh
+  put_file -s "${FILES}/etc/profile.d/91-android-guest-display.sh" /etc/profile.d/91-android-guest-display.sh
+  put_file -s "${FILES}/etc/systemd/user-environment-generators/90-android-guest-display" /etc/systemd/user-environment-generators/90-android-guest-display 0755
+  (( PUT_FILE_CHANGED )) && WESTON_ENV_CHANGED=1
 fi
 if (( IS_GUEST )); then
   note "zram and Realtek USB firmware: skipped in a ${ENVIRONMENT} guest (the host owns memory and hardware)"
