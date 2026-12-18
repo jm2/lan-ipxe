@@ -1128,8 +1128,15 @@ test_backports_sibling_pins() (
   out=$(installed_backports_sources 13)
   [[ ${out} == "$(printf 'mesa\nwayland')" ]] || fail "installed_backports_sources: ${out}"
 
-  # Default-Release unset -> priority 500; existing preferences.d symlinked.
+  # Default-Release unset and normal 500 stable policy -> priority 500;
+  # existing preferences.d symlinked.
   apt-config() { return 0; }
+  apt-cache() {
+    printf 'Package files:\n 500 http://deb.debian.org/debian trixie/main amd64 Packages\n'
+    printf '     release v=13.8,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=amd64\n'
+    printf ' 100 http://deb.debian.org/debian trixie-backports/main amd64 Packages\n'
+    printf '     release o=Debian Backports,a=stable-backports,n=trixie-backports,l=Debian Backports,c=main,b=amd64\n'
+  }
   prepare_backports_preferences "${sys_pref}" >/dev/null
   [[ ${#APT_BACKPORTS_OPTS[@]} == 2 && ${APT_BACKPORTS_OPTS[0]} == -o \
      && ${APT_BACKPORTS_OPTS[1]} == "Dir::Etc::PreferencesParts=${WORK_DIR}/apt-preferences.d" ]] \
@@ -1139,10 +1146,27 @@ test_backports_sibling_pins() (
   pref_file=${WORK_DIR}/apt-preferences.d/${BACKPORTS_PREF_FILE}
   grep -Fxq 'Package: src:mesa:any' "${pref_file}" || fail 'missing src:mesa:any pin'
   grep -Fxq 'Package: src:wayland:any' "${pref_file}" || fail 'missing src:wayland:any pin'
-  grep -Fxq 'Pin: release a=trixie-backports' "${pref_file}" || fail 'wrong backports release pin'
+  grep -Fxq 'Pin: release n=trixie-backports' "${pref_file}" || fail 'wrong backports release pin'
   grep -Fxq 'Pin-Priority: 500' "${pref_file}" || fail 'expected priority 500 without Default-Release'
 
+  # Higher configured stable priority (e.g. Package: * pin) -> matched.
+  apt-cache() {
+    printf 'Package files:\n 700 http://deb.debian.org/debian trixie/main amd64 Packages\n'
+    printf '     release v=13.8,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=amd64\n'
+  }
+  prepare_backports_preferences "${sys_pref}" >/dev/null
+  grep -Fxq 'Pin-Priority: 700' "${pref_file}" || fail 'expected priority 700 for 700 stable policy'
+
+  # Policy >= 1000 is clamped to 990 so backports pins never force downgrades.
+  apt-cache() {
+    printf 'Package files:\n 1001 http://deb.debian.org/debian trixie/main amd64 Packages\n'
+    printf '     release v=13.8,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=amd64\n'
+  }
+  prepare_backports_preferences "${sys_pref}" >/dev/null
+  grep -Fxq 'Pin-Priority: 990' "${pref_file}" || fail 'expected priority clamped to 990'
+
   # Default-Release configured -> priority 990 (ties target release, < 1000).
+  apt-cache() { return 0; }
   apt-config() { printf 'trixie\n'; }
   prepare_backports_preferences "${sys_pref}" >/dev/null
   grep -Fxq 'Pin-Priority: 990' "${pref_file}" || fail 'expected priority 990 with Default-Release'
@@ -1154,7 +1178,7 @@ test_backports_sibling_pins() (
 
   # End-to-end verification with the host apt-get solver when available.
   if command -v apt-get >/dev/null; then
-    local sim=${root}/sim suite extra size sha
+    local sim=${root}/sim suite origin label archive extra size sha
     mkdir -p "${sim}/repo/dists/trixie/main/binary-amd64" \
       "${sim}/repo/dists/trixie-backports/main/binary-amd64" \
       "${sim}/etc/apt/sources.list.d" "${sim}/etc/apt/preferences.d" \
@@ -1321,13 +1345,25 @@ SHA256: 0000000000000000000000000000000000000000000000000000000000000000
 Description: unrelated backport
 
 PKGS_BPO
+    # Match real Debian archive metadata: Suite is stable / stable-backports
+    # while Codename is trixie / trixie-backports. A buggy a=trixie-backports
+    # pin will fail to match this Release file.
     for suite in trixie trixie-backports; do
+      origin='Debian'
+      label='Debian'
+      archive='stable'
       extra=''
-      [[ ${suite} == trixie-backports ]] && extra=$'NotAutomatic: yes\nButAutomaticUpgrades: yes\n'
+      if [[ ${suite} == trixie-backports ]]; then
+        origin='Debian Backports'
+        label='Debian Backports'
+        archive='stable-backports'
+        extra=$'NotAutomatic: yes\nButAutomaticUpgrades: yes\n'
+      fi
       size=$(stat -c %s "${sim}/repo/dists/${suite}/main/binary-amd64/Packages")
       sha=$(sha256sum "${sim}/repo/dists/${suite}/main/binary-amd64/Packages" | awk '{print $1}')
-      printf 'Origin: Debian\nSuite: %s\nCodename: %s\nDate: Fri, 18 Dec 2026 00:00:00 UTC\nArchitectures: amd64\nComponents: main\n%sSHA256:\n %s %s main/binary-amd64/Packages\n' \
-        "${suite}" "${suite}" "${extra}" "${sha}" "${size}" >"${sim}/repo/dists/${suite}/Release"
+      printf 'Origin: %s\nLabel: %s\nSuite: %s\nCodename: %s\nDate: Fri, 18 Dec 2026 00:00:00 UTC\nArchitectures: amd64\nComponents: main\n%sSHA256:\n %s %s main/binary-amd64/Packages\n' \
+        "${origin}" "${label}" "${archive}" "${suite}" "${extra}" "${sha}" "${size}" \
+        >"${sim}/repo/dists/${suite}/Release"
     done
     printf 'deb [trusted=yes] file://%s/repo trixie main\ndeb [trusted=yes] file://%s/repo trixie-backports main\n' \
       "${sim}" "${sim}" >"${sim}/etc/apt/sources.list"
@@ -1348,16 +1384,31 @@ PKGS_BPO
     fi
     dpkg-query() { command dpkg-query --admindir="${sim}/var/lib/dpkg" "$@"; }
     apt-config() { return 0; }
+    apt-cache() { command apt-cache "${apt_opts[@]}" "$@"; }
     prepare_backports_preferences "${sim}/etc/apt/preferences.d" >/dev/null
     out=$(apt-get "${apt_opts[@]}" "${APT_BACKPORTS_OPTS[@]}" -s install \
       libsdl3-dev mesa-va-drivers mesa-vulkan-drivers unrelated-pkg 2>&1) \
       || fail "pinned synthetic Mesa backports install failed: ${out}"
-    grep -Fq 'Inst libgbm-dev (26.1.6-1~bpo13+1 trixie-backports' <<<"${out}" \
+    grep -Fq 'Inst libgbm-dev (26.1.6-1~bpo13+1 Debian Backports:stable-backports' <<<"${out}" \
       || fail "libgbm-dev did not resolve from backports: ${out}"
-    grep -Fq 'Inst mesa-va-drivers (26.1.6-1~bpo13+1 trixie-backports' <<<"${out}" \
+    grep -Fq 'Inst mesa-va-drivers (26.1.6-1~bpo13+1 Debian Backports:stable-backports' <<<"${out}" \
       || fail "mesa-va-drivers did not resolve from backports: ${out}"
-    grep -Fq 'Inst unrelated-pkg (1.0-1 trixie' <<<"${out}" \
+    grep -Fq 'Inst unrelated-pkg (1.0-1 Debian:stable' <<<"${out}" \
       || fail "unrelated-pkg did not stay on stable: ${out}"
+
+    # Also resolves cleanly when an existing preferences.d file pins stable > 500.
+    printf 'Package: *\nPin: release n=trixie\nPin-Priority: 700\n' \
+      >"${sim}/etc/apt/preferences.d/10-pin-stable.pref"
+    prepare_backports_preferences "${sim}/etc/apt/preferences.d" >/dev/null
+    grep -Fxq 'Pin-Priority: 700' "${WORK_DIR}/apt-preferences.d/${BACKPORTS_PREF_FILE}" \
+      || fail 'synthetic 700 stable pin was not matched'
+    out=$(apt-get "${apt_opts[@]}" "${APT_BACKPORTS_OPTS[@]}" -s install \
+      libsdl3-dev mesa-va-drivers mesa-vulkan-drivers unrelated-pkg 2>&1) \
+      || fail "pinned synthetic Mesa backports install under 700 stable pin failed: ${out}"
+    grep -Fq 'Inst libgbm-dev (26.1.6-1~bpo13+1 Debian Backports:stable-backports' <<<"${out}" \
+      || fail "libgbm-dev did not resolve from backports under 700 pin: ${out}"
+    grep -Fq 'Inst unrelated-pkg (1.0-1 Debian:stable' <<<"${out}" \
+      || fail "unrelated-pkg did not stay on stable under 700 pin: ${out}"
   fi
 )
 

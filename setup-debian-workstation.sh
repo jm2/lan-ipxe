@@ -1108,22 +1108,49 @@ installed_backports_sources() {
     | LC_ALL=C sort -u
 }
 
-# backports_pin_priority: 500 normally (ties stable and security so higher
-# versions win without blocking security updates), or 990 when
-# APT::Default-Release is configured (matching the target-release priority
-# without exceeding 1000, which would allow downgrades).
+# backports_pin_priority [codename] [preferences.d-dir]: pin priority for
+# backports sibling stanzas. Starts at 500 (ties stable and security so higher
+# versions win without blocking security updates), rises to match
+# APT::Default-Release (990) or any higher configured priority for <codename>
+# (such as a Package: * pin in /etc/apt/preferences or preferences.d), and
+# stays capped at 990 (< 1000 never forces downgrades). Arguments are test
+# seams.
+# shellcheck disable=SC2120
 backports_pin_priority() {
+  local codename=${1:-${CODENAME:-}} pref_dir=${2:-} priority=500 policy_prio
+  local policy_opts=()
+  [[ -d ${pref_dir} ]] && policy_opts=(-o "Dir::Etc::PreferencesParts=${pref_dir}")
   if [[ -n $(apt-config --format '%v' dump APT::Default-Release 2>/dev/null) ]]; then
-    printf '990\n'
-  else
-    printf '500\n'
+    priority=990
   fi
+  if [[ ${codename} =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+    policy_prio=$(
+      LC_ALL=C apt-cache "${policy_opts[@]}" policy 2>/dev/null \
+        | awk -v c="${codename}" '
+            /^[[:space:]]+[0-9]+[[:space:]]/ { prio = $1 + 0; next }
+            /^[[:space:]]+release[[:space:]]/ && prio > 0 {
+              if ($0 ~ ("([[:space:],])n=" c "(-updates|-security)?(,|$)")) {
+                if (prio > max) max = prio
+              }
+              prio = 0
+            }
+            END { if (max > 0) print max }
+          '
+    )
+    if [[ ${policy_prio} =~ ^[0-9]+$ ]]; then
+      (( policy_prio > priority )) && priority=${policy_prio}
+      (( priority > 990 )) && priority=990
+    fi
+  fi
+  printf '%s\n' "${priority}"
 }
 
 # render_backports_preferences <codename> <priority> <source-pkg>...:
 # apt_preferences(5) stanzas aligning uninstalled sibling binaries (and
 # foreign-arch counterparts) of already-installed backports source packages
-# with <codename>-backports.
+# with <codename>-backports. Uses n= (Codename), not a= (Suite/Archive),
+# because Debian Backports publishes Suite: stable-backports (later
+# oldstable-backports) alongside Codename: <codename>-backports.
 render_backports_preferences() {
   local codename=$1 priority=$2 src
   shift 2
@@ -1131,7 +1158,7 @@ render_backports_preferences() {
     printf 'Explanation: Align sibling binaries of installed %s-backports source %s\n' \
       "${codename}" "${src}"
     printf 'Package: src:%s:any\n' "${src}"
-    printf 'Pin: release a=%s-backports\n' "${codename}"
+    printf 'Pin: release n=%s-backports\n' "${codename}"
     printf 'Pin-Priority: %s\n\n' "${priority}"
   done
 }
@@ -1161,7 +1188,7 @@ prepare_backports_preferences() {
         || die "could not link ${entry} into ${pref_dir}"
     done
   fi
-  priority=$(backports_pin_priority)
+  priority=$(backports_pin_priority "${CODENAME}" "${sys_pref_dir}")
   render_backports_preferences "${CODENAME}" "${priority}" "${sources[@]}" \
     >"${pref_dir}/${BACKPORTS_PREF_FILE}" \
     || die "could not write ${pref_dir}/${BACKPORTS_PREF_FILE}"
