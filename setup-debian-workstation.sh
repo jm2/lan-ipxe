@@ -148,6 +148,11 @@ DEBCONF_SELECTIONS_UNATTENDED=(
 DEBCONF_SELECTIONS_METAL=(
   'clamav-daemon clamav-daemon/debconf boolean false'
 )
+# Inside VMs and guests, defer man-db index rebuilds from synchronous dpkg
+# triggers to man-db.timer (man pages still work immediately).
+DEBCONF_SELECTIONS_VM=(
+  'man-db man-db/auto-update boolean false'
+)
 # Every apt-get call: no questions, retry transient network glitches, keep a
 # changed configuration file, no pager from apt-listchanges.
 APT_GET=(sudo env DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1
@@ -247,7 +252,6 @@ PKGS=(
   flatpak
   flex
   fonts-cantarell
-  fonts-noto-cjk
   fonts-noto-color-emoji
   fonts-noto-core
   fonts-noto-ui-core
@@ -286,7 +290,6 @@ PKGS=(
   libavfilter-dev
   libavformat-dev
   libavutil-dev
-  libboost-all-dev
   libclang-dev
   libconfuse-dev
   libcurl4-openssl-dev
@@ -344,14 +347,12 @@ PKGS=(
   locales
   lz4
   lzop
-  maven
   mesa-va-drivers
   mesa-vulkan-drivers
   meson
   nano
   nmap
   nodejs
-  npm
   openssl
   pacman-package-manager
   pigz
@@ -397,19 +398,25 @@ PKGS=(
 
 # Bare metal and ChromeOS (Crostini/Baguette), skipped in Android Terminal /
 # Googlebook guests: browsers the Android host already runs natively, USB/L2
-# tools that have no passthrough or host ADB bridge in AVF, heavy media/cross-
-# compile packages, and background unattended-upgrades in a low-RAM VM.
+# tools that have no passthrough or host ADB bridge in AVF, heavy media,
+# cross-compile and high-fan-out packages (fonts-noto-cjk, libboost-all-dev,
+# maven and npm expand to ~590 extra .debs in Debian), and background
+# unattended-upgrades in a low-RAM VM.
 PKGS_NON_ANDROID=(
   adb
   arp-scan
   chromium
   fastboot
+  fonts-noto-cjk
   g++-mingw-w64-x86-64
   google-chrome-stable
+  libboost-all-dev
   libz-mingw-w64-dev
+  maven
   meld
   mpv
   ndisc6
+  npm
   qdl
   unattended-upgrades
   vlc
@@ -1078,6 +1085,12 @@ dpkg_info_present() {
   return 1
 }
 
+# Ephemeral apt/dpkg options populated by prepare_vm_apt_opts inside VMs and
+# guests: --force-unsafe-io skips dpkg's per-file fsync() across virtualized
+# storage (flushed with a single sync afterward) without modifying /etc/dpkg.
+APT_VM_OPTS=()
+MAN_DB_AUTO_UPDATE_FLAG=/var/lib/man-db/auto-update
+
 # Ephemeral apt preferences populated by prepare_backports_preferences when
 # installed packages already come from <codename>-backports (such as Mesa 26.x
 # in Android's Debian 13 Terminal image), so uninstalled sibling binaries from
@@ -1087,12 +1100,36 @@ dpkg_info_present() {
 APT_BACKPORTS_OPTS=()
 BACKPORTS_PREF_FILE=zzz-workstation-backports.pref
 
+# is_virtualized: true inside a detected Google guest (crostini/android) or
+# any VM/container reported by systemd-detect-virt.
+is_virtualized() {
+  (( IS_GUEST )) && return 0
+  command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet 2>/dev/null
+}
+
+# prepare_vm_apt_opts [man-db-flag]: enables ephemeral dpkg --force-unsafe-io
+# and clears the man-db dpkg-trigger flag inside VMs/guests so bulk installs do
+# not burn minutes on per-file fsync() or synchronous mandb runs (man pages
+# still work immediately; man-db.timer refreshes the apropos index in the
+# background). The optional argument is a test seam.
+# shellcheck disable=SC2120
+prepare_vm_apt_opts() {
+  local flag=${1:-${MAN_DB_AUTO_UPDATE_FLAG}}
+  APT_VM_OPTS=()
+  is_virtualized || return 0
+  APT_VM_OPTS=(-o Dpkg::Options::=--force-unsafe-io)
+  if [[ -e ${flag} || -L ${flag} ]]; then
+    sudo rm -f -- "${flag}" || warn "could not clear ${flag} to defer man-db triggers"
+  fi
+  note "VM apt optimizations: dpkg --force-unsafe-io (synced after install), man-db triggers deferred to man-db.timer"
+}
+
 # apt_get <args>: apt-get through sudo, non-interactive (see APT_GET).
-apt_get() { "${APT_GET[@]}" "${APT_BACKPORTS_OPTS[@]}" "$@"; }
+apt_get() { "${APT_GET[@]}" "${APT_VM_OPTS[@]}" "${APT_BACKPORTS_OPTS[@]}" "$@"; }
 
 # apt_get_local install <file.deb>...: as apt_get, for package files in
 # WORK_DIR, which apt's unprivileged _apt download user cannot read.
-apt_get_local() { "${APT_GET[@]}" "${APT_BACKPORTS_OPTS[@]}" -o APT::Sandbox::User=root "$@"; }
+apt_get_local() { "${APT_GET[@]}" "${APT_VM_OPTS[@]}" "${APT_BACKPORTS_OPTS[@]}" -o APT::Sandbox::User=root "$@"; }
 
 # installed_backports_sources [release]: sorted unique Debian source package
 # names that currently have an installed binary from <release>'s backports
@@ -1402,12 +1439,15 @@ debian_list_active() {
 }
 
 # preseed_debconf: answer the package questions in DEBCONF_SELECTIONS (plus
-# unattended-upgrades outside Android guests, and bare-metal ones) before
-# anything installs.
+# unattended-upgrades outside Android guests, bare-metal answers, and VM
+# man-db deferral) before anything installs.
 preseed_debconf() {
   local selections=("${DEBCONF_SELECTIONS[@]}")
   (( IS_ANDROID )) || selections+=("${DEBCONF_SELECTIONS_UNATTENDED[@]}")
   (( IS_GUEST )) || selections+=("${DEBCONF_SELECTIONS_METAL[@]}")
+  if is_virtualized; then
+    selections+=("${DEBCONF_SELECTIONS_VM[@]}")
+  fi
   printf '%s\n' "${selections[@]}" | sudo debconf-set-selections \
     || die "could not preseed the package questions"
   note "debconf: ${#selections[@]} package answers set"
@@ -3803,7 +3843,8 @@ print_plan() {
     printf '       automatic reboots\n'
     if (( IS_ANDROID )); then
       printf '       Android/Googlebook tailoring: host-native Antigravity Desktop, Chrome and\n'
-      printf '       Chromium, USB/L2 tools, heavy media/cross-compile packages and background\n'
+      printf '       Chromium, USB/L2 tools, heavy media/cross-compile/high-fan-out packages\n'
+      printf '       (fonts-noto-cjk, libboost-all-dev, maven, npm) and background\n'
       printf '       unattended-upgrades are skipped; caches target local ext4; Weston panel\n'
       printf '       launchers are rendered into ~/.config/weston.ini\n'
     fi
@@ -3823,9 +3864,10 @@ print_plan() {
   if [[ ${PROFILE} == full ]] && (( IS_AMD64 )); then
     printf 'PLAN: dpkg --add-architecture i386 (Steam and its 32-bit libraries)\n'
   fi
-  printf 'PLAN: debconf answers (VS Code keeps our sources file%s%s, en_US.UTF-8)\n' \
+  printf 'PLAN: debconf answers (VS Code keeps our sources file%s%s%s, en_US.UTF-8)\n' \
     "$( (( IS_GUEST )) || echo ', clamav-daemon leaves clamd.conf to us')" \
-    "$( (( IS_ANDROID )) || echo ', unattended-upgrades on')"
+    "$( (( IS_ANDROID )) || echo ', unattended-upgrades on')" \
+    "$( (( IS_GUEST )) && echo ', man-db triggers deferred to man-db.timer')"
   printf 'PLAN: CA-bundle symlinks %s -> %s\n' "${CA_BUNDLE_LINKS[*]}" "${CA_BUNDLE}"
   printf 'PLAN: replace installed distro Rust packages (%s) with rustup in one transaction\n' "${DISTRO_RUST_PKGS[*]}"
   printf 'PLAN: apt-get install %d packages:\n' "${#SELECTED_PKGS[@]}"
@@ -4240,6 +4282,7 @@ log "Debian ${OS_VERSION_ID} (${CODENAME}) on ${ARCH} (environment: ${ENVIRONMEN
 WORK_DIR=$(mktemp -d)
 SUDO_KEEPALIVE=
 cleanup() {
+  (( ${#APT_VM_OPTS[@]} )) && sync 2>/dev/null || true
   [[ -z ${SUDO_KEEPALIVE} ]] || kill "${SUDO_KEEPALIVE}" 2>/dev/null || true
   rm -rf "${WORK_DIR}"
 }
@@ -4251,6 +4294,8 @@ sudo -v || die "sudo authentication failed"
 # (./setup ... | tee log) after the script has finished
 ( while kill -0 "$$" 2>/dev/null; do sudo -n true || true; sleep 50; done ) >/dev/null 2>&1 &
 SUDO_KEEPALIVE=$!
+
+prepare_vm_apt_opts
 
 # curl and gpg fetch and verify the repository keys; a minimal image may
 # lack either.
@@ -4342,6 +4387,7 @@ if (( GUEST_AUTOREMOVE_NEEDED )); then
   log "Reclaiming orphaned dependencies from guest repair"
   apt_get autoremove --purge || die "apt-get autoremove failed after guest repair"
 fi
+(( ${#APT_VM_OPTS[@]} )) && sync
 for required_command in base64 git jq od sha512sum; do
   command -v "${required_command}" >/dev/null \
     || die "release resolution requires ${required_command}"

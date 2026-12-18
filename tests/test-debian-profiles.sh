@@ -158,7 +158,8 @@ test_profile_selection() {
         done
         if [[ ${guest} == android ]]; then
           for item in google-chrome-stable chromium adb fastboot arp-scan ndisc6 qdl \
-              g++-mingw-w64-x86-64 libz-mingw-w64-dev vlc mpv meld unattended-upgrades; do
+              fonts-noto-cjk g++-mingw-w64-x86-64 libboost-all-dev libz-mingw-w64-dev \
+              maven npm vlc mpv meld unattended-upgrades; do
             ! has_line "${item}" "${pkgs}" || fail "${id}: android guest installs ${item}"
           done
           ! grep -q '^google-chrome (' <<<"${repos}" || fail "${id}: android guest adds google-chrome repo"
@@ -178,7 +179,8 @@ test_profile_selection() {
           [[ ${out} == *'unattended-upgrades: skipped in an android guest'* ]] \
             || fail "${id}: android guest does not skip unattended-upgrades"
         else
-          for item in chromium google-chrome-stable unattended-upgrades adb qdl vlc; do
+          for item in chromium google-chrome-stable unattended-upgrades adb qdl vlc \
+              fonts-noto-cjk libboost-all-dev maven npm; do
             has_line "${item}" "${pkgs}" || fail "${id}: omits non-android package ${item}"
           done
           grep -q '^google-chrome (' <<<"${repos}" || fail "${id}: omits google-chrome repo"
@@ -1492,6 +1494,68 @@ test_import_apt_key_resilience() (
   fi
 )
 
+# VM/guest apt optimizations: bare metal keeps per-file fsync() and man-db
+# triggers; ordinary VMs (systemd-detect-virt) and Google guests (IS_GUEST)
+# enable ephemeral dpkg --force-unsafe-io, clear /var/lib/man-db/auto-update
+# and preseed man-db/auto-update=false.
+test_vm_apt_optimizations() (
+  load_helpers
+  local root=${TEST_ROOT}/vm-apt flag debconf_out apt_log
+  mkdir -p "${root}"
+  flag=${root}/man-db-auto-update
+  debconf_out=${root}/debconf.txt
+  apt_log=${root}/apt.log
+  sudo() {
+    if [[ $1 == debconf-set-selections ]]; then
+      cat >"${debconf_out}"
+      return 0
+    fi
+    "$@"
+  }
+  apt-get() { printf '%s\n' "$*" >"${apt_log}"; }
+
+  # Bare metal (not a guest, systemd-detect-virt returns 1): no-op.
+  : >"${flag}"
+# shellcheck disable=SC2034  # read by sourced helpers
+  IS_GUEST=0 IS_ANDROID=0
+  systemd-detect-virt() { return 1; }
+  prepare_vm_apt_opts "${flag}" >/dev/null
+  (( ${#APT_VM_OPTS[@]} == 0 )) || fail "bare metal enabled APT_VM_OPTS: ${APT_VM_OPTS[*]}"
+  [[ -e ${flag} ]] || fail 'bare metal cleared man-db auto-update flag'
+  preseed_debconf >/dev/null
+  ! grep -Fq 'man-db/auto-update' "${debconf_out}" \
+    || fail 'bare metal disabled man-db/auto-update in debconf'
+
+  # Ordinary VM (IS_GUEST=0, systemd-detect-virt returns 0): enabled.
+  systemd-detect-virt() { return 0; }
+  prepare_vm_apt_opts "${flag}" >/dev/null
+  [[ ${APT_VM_OPTS[*]} == '-o Dpkg::Options::=--force-unsafe-io' ]] \
+    || fail "VM did not enable --force-unsafe-io: ${APT_VM_OPTS[*]}"
+  [[ ! -e ${flag} ]] || fail 'VM did not clear man-db auto-update flag'
+  preseed_debconf >/dev/null
+  grep -Fxq 'man-db man-db/auto-update boolean false' "${debconf_out}" \
+    || fail 'VM did not preseed man-db/auto-update=false'
+# shellcheck disable=SC2034  # read by sourced apt_get
+  APT_GET=(apt-get)
+  APT_BACKPORTS_OPTS=()
+  apt_get install tree
+  grep -Fq -- '-o Dpkg::Options::=--force-unsafe-io' "${apt_log}" \
+    || fail "apt_get did not pass APT_VM_OPTS: $(cat "${apt_log}")"
+
+  # Google guest (IS_GUEST=1, even if systemd-detect-virt returns 1): enabled.
+  : >"${flag}"
+# shellcheck disable=SC2034  # read by sourced helpers
+  IS_GUEST=1 IS_ANDROID=1
+  systemd-detect-virt() { return 1; }
+  prepare_vm_apt_opts "${flag}" >/dev/null
+  [[ ${APT_VM_OPTS[*]} == '-o Dpkg::Options::=--force-unsafe-io' ]] \
+    || fail "guest did not enable --force-unsafe-io: ${APT_VM_OPTS[*]}"
+  [[ ! -e ${flag} ]] || fail 'guest did not clear man-db auto-update flag'
+  preseed_debconf >/dev/null
+  grep -Fxq 'man-db man-db/auto-update boolean false' "${debconf_out}" \
+    || fail 'guest did not preseed man-db/auto-update=false'
+)
+
 test_argument_parsing
 printf 'PASS argument parsing, refusals (games profiles, full in a guest, non-Debian)\n'
 test_profile_selection
@@ -1514,6 +1578,8 @@ test_apt_key_pins
 printf 'PASS repository key fingerprint pins\n'
 test_import_apt_key_resilience
 printf 'PASS repository key import: --no-upgrade reuse, transient download fallback, fail-closed pin check\n'
+test_vm_apt_optimizations
+printf 'PASS VM/guest apt optimizations (dpkg --force-unsafe-io and man-db trigger deferral)\n'
 test_backports_sibling_pins
 printf 'PASS backports sibling pinning aligns uninstalled Mesa siblings without pulling unrelated packages\n'
 test_install_release_deb

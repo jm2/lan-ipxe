@@ -622,7 +622,8 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   Chromium, Antigravity Desktop and unattended-upgrades (without automatic reboots);
   Android/Googlebook guests skip host-native duplicates (Antigravity Desktop, Chrome,
   Chromium — keeping `agy` CLI), USB/L2 tools (`adb`, `fastboot`, `arp-scan`, `ndisc6`,
-  `qdl`), heavy media/cross-compile packages and background unattended-upgrades, point
+  `qdl`), heavy media, cross-compile and high-fan-out packages (`fonts-noto-cjk`,
+  `libboost-all-dev`, `maven`, `npm`) and background unattended-upgrades, point
   high-churn tool caches at local `ext4` (`/etc/profile.d/90-android-guest-caches.sh`,
   away from the `virtiofs` `/mnt/shared` mount), expose Weston/Sommelier display sockets
   and software Vulkan/Wayland Ozone defaults across login shells, non-login shells and
@@ -653,7 +654,9 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   component, plus `security.debian.org`), and the matching lines in `sources.list` are
   commented out; guests keep the sources their image ships (ChromeOS rewrites `cros.list`
   itself). apt runs noninteractively with download retries and keeps locally changed
-  conffiles; when packages from `<codename>-backports` are already installed (such as
+  conffiles; inside VMs and guests it also passes ephemeral `dpkg --force-unsafe-io`
+  (flushed with `sync` afterward) and defers synchronous `man-db` dpkg triggers to
+  `man-db.timer`. When packages from `<codename>-backports` are already installed (such as
   Mesa 26.x in Android's Debian 13 Terminal image), ephemeral per-source apt preferences
   align uninstalled sibling binaries (such as `libgbm-dev` and `mesa-va-drivers`) with
   backports while keeping unrelated packages on stable. debconf is
