@@ -148,10 +148,10 @@ DEBCONF_SELECTIONS_UNATTENDED=(
 DEBCONF_SELECTIONS_METAL=(
   'clamav-daemon clamav-daemon/debconf boolean false'
 )
-# Every apt-get call: no questions, keep a changed configuration file, no
-# pager from apt-listchanges.
+# Every apt-get call: no questions, retry transient network glitches, keep a
+# changed configuration file, no pager from apt-listchanges.
 APT_GET=(sudo env DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1
-  apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  apt-get -y -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 # Our dpkg-divert of Debian's /etc/bash.bashrc (a bash conffile) keeps
 # upgrades from asking about the managed copy.
 BASHRC_DIVERT=/etc/bash.bashrc.debian
@@ -1078,12 +1078,96 @@ dpkg_info_present() {
   return 1
 }
 
+# Ephemeral apt preferences populated by prepare_backports_preferences when
+# installed packages already come from <codename>-backports (such as Mesa 26.x
+# in Android's Debian 13 Terminal image), so uninstalled sibling binaries from
+# the same source package (e.g. libgbm-dev, mesa-va-drivers, or :i386 drivers)
+# resolve from backports instead of failing on exact-version conflicts with
+# stable. Unrelated packages stay on stable.
+APT_BACKPORTS_OPTS=()
+BACKPORTS_PREF_FILE=zzz-workstation-backports.pref
+
 # apt_get <args>: apt-get through sudo, non-interactive (see APT_GET).
-apt_get() { "${APT_GET[@]}" "$@"; }
+apt_get() { "${APT_GET[@]}" "${APT_BACKPORTS_OPTS[@]}" "$@"; }
 
 # apt_get_local install <file.deb>...: as apt_get, for package files in
 # WORK_DIR, which apt's unprivileged _apt download user cannot read.
-apt_get_local() { "${APT_GET[@]}" -o APT::Sandbox::User=root "$@"; }
+apt_get_local() { "${APT_GET[@]}" "${APT_BACKPORTS_OPTS[@]}" -o APT::Sandbox::User=root "$@"; }
+
+# installed_backports_sources [release]: sorted unique Debian source package
+# names that currently have an installed binary from <release>'s backports
+# (version matching ~bpo<release>+). The optional argument is a test seam.
+# shellcheck disable=SC2120
+installed_backports_sources() {
+  local release=${1:-${OS_VERSION_ID:-}} pat='~bpo[0-9]+[+]'
+  [[ ${release} =~ ^[0-9]+$ ]] && pat="~bpo${release}[+]"
+  dpkg-query -W -f='${db:Status-Abbrev}\t${source:Package}\t${Version}\n' 2>/dev/null \
+    | awk -F'\t' -v pat="${pat}" '
+        substr($1, 2, 1) == "i" && $2 ~ /^[a-z0-9][a-z0-9+.-]*$/ && $3 ~ pat { print $2 }
+      ' \
+    | LC_ALL=C sort -u
+}
+
+# backports_pin_priority: 500 normally (ties stable and security so higher
+# versions win without blocking security updates), or 990 when
+# APT::Default-Release is configured (matching the target-release priority
+# without exceeding 1000, which would allow downgrades).
+backports_pin_priority() {
+  if [[ -n $(apt-config --format '%v' dump APT::Default-Release 2>/dev/null) ]]; then
+    printf '990\n'
+  else
+    printf '500\n'
+  fi
+}
+
+# render_backports_preferences <codename> <priority> <source-pkg>...:
+# apt_preferences(5) stanzas aligning uninstalled sibling binaries (and
+# foreign-arch counterparts) of already-installed backports source packages
+# with <codename>-backports.
+render_backports_preferences() {
+  local codename=$1 priority=$2 src
+  shift 2
+  for src in "$@"; do
+    printf 'Explanation: Align sibling binaries of installed %s-backports source %s\n' \
+      "${codename}" "${src}"
+    printf 'Package: src:%s:any\n' "${src}"
+    printf 'Pin: release a=%s-backports\n' "${codename}"
+    printf 'Pin-Priority: %s\n\n' "${priority}"
+  done
+}
+
+# prepare_backports_preferences [preferences.d-dir]: populates APT_BACKPORTS_OPTS
+# with an ephemeral Dir::Etc::PreferencesParts directory preserving any existing
+# system preferences.d entries when installed backports source packages exist.
+# The optional argument is a test seam.
+# shellcheck disable=SC2120
+prepare_backports_preferences() {
+  local sys_pref_dir=${1:-/etc/apt/preferences.d}
+  local sources=() src pref_dir priority entry
+  APT_BACKPORTS_OPTS=()
+  while IFS= read -r src; do
+    [[ -n ${src} ]] && sources+=("${src}")
+  done < <(installed_backports_sources)
+  (( ${#sources[@]} )) || return 0
+  pref_dir=${WORK_DIR}/apt-preferences.d
+  rm -rf -- "${pref_dir}"
+  mkdir -p -- "${pref_dir}" || die "could not create ${pref_dir}"
+  if [[ -d ${sys_pref_dir} ]]; then
+    sys_pref_dir=$(cd -- "${sys_pref_dir}" && pwd)
+    for entry in "${sys_pref_dir}"/*; do
+      [[ -e ${entry} || -L ${entry} ]] || continue
+      [[ ${entry##*/} == "${BACKPORTS_PREF_FILE}" ]] && continue
+      ln -s -- "${entry}" "${pref_dir}/${entry##*/}" \
+        || die "could not link ${entry} into ${pref_dir}"
+    done
+  fi
+  priority=$(backports_pin_priority)
+  render_backports_preferences "${CODENAME}" "${priority}" "${sources[@]}" \
+    >"${pref_dir}/${BACKPORTS_PREF_FILE}" \
+    || die "could not write ${pref_dir}/${BACKPORTS_PREF_FILE}"
+  APT_BACKPORTS_OPTS=(-o "Dir::Etc::PreferencesParts=${pref_dir}")
+  note "backports sibling pins (${CODENAME}-backports, priority ${priority}): ${sources[*]}"
+}
 
 # deb_installed <package[:arch]>: dpkg reports the package installed.
 deb_installed() {
@@ -1146,22 +1230,38 @@ apt_key_matches() {
 }
 
 # import_apt_key <repo>: download the repository's key and install it in
-# APT_KEYRING_DIR once it holds exactly the pinned primary keys.
+# APT_KEYRING_DIR once it holds exactly the pinned primary keys. When an
+# already-installed regular keyring matches the pinned primary keys,
+# --no-upgrade keeps it offline and a transient download failure warns and
+# keeps it rather than aborting.
 import_apt_key() {
-  local repo=$1 keyring url fingerprints key_file
+  local repo=$1 keyring url fingerprints key_file dst
   keyring=$(apt_repo_field "${repo}" 2)
   url=$(apt_repo_field "${repo}" 3)
   fingerprints=$(apt_repo_field "${repo}" 4)
   key_file=${WORK_DIR}/${keyring}
+  dst=${APT_KEYRING_DIR}/${keyring}
+  if (( ${NO_UPGRADE:-0} )) && [[ -f ${dst} && ! -L ${dst} ]] \
+      && apt_key_matches "${dst}" "${fingerprints}"; then
+    cp -- "${dst}" "${key_file}" || die "could not read ${dst}"
+    put_file -s "${key_file}" "${dst}" 0644
+    return 0
+  fi
   # --retry-all-errors: plain --retry skips TCP resets (curl 35/56), which
   # some IPv6 paths to CDN edges hit intermittently; the pin is checked below.
-  curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
-    --retry-delay 2 --connect-timeout 30 --max-time 120 \
-    "${url}" -o "${key_file}" \
-    || die "could not download the ${repo} signing key: ${url}"
-  apt_key_matches "${key_file}" "${fingerprints}" \
-    || die "the ${repo} signing key is not exactly the pinned ${fingerprints}"
-  put_file -s "${key_file}" "${APT_KEYRING_DIR}/${keyring}" 0644
+  if curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors \
+      --retry-delay 2 --connect-timeout 30 --max-time 120 \
+      "${url}" -o "${key_file}"; then
+    apt_key_matches "${key_file}" "${fingerprints}" \
+      || die "the ${repo} signing key is not exactly the pinned ${fingerprints}"
+    put_file -s "${key_file}" "${dst}" 0644
+  elif [[ -f ${dst} && ! -L ${dst} ]] && apt_key_matches "${dst}" "${fingerprints}"; then
+    warn "could not refresh the ${repo} signing key (${url}); keeping the installed pinned key ${dst}"
+    cp -- "${dst}" "${key_file}" || die "could not read ${dst}"
+    put_file -s "${key_file}" "${dst}" 0644
+  else
+    die "could not download the ${repo} signing key: ${url}"
+  fi
 }
 
 # apt_source_uris <file>: the URIs of the active entries of a one-line .list
@@ -4196,6 +4296,8 @@ purge_lutris_debian
 
 log "Rust packages (rustup replaces the distro toolchain)"
 replace_distro_rust
+
+prepare_backports_preferences
 
 if (( NO_UPGRADE )); then
   log "Skipping apt package updates (--no-upgrade)"

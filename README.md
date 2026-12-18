@@ -644,13 +644,19 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   Vendor repositories (VS Code, Chrome, Charm, sing-box, GitHub CLI, Microsoft's
   Debian 13 repository for PowerShell, Wazuh, and Plex in full) are deb822
   `workstation-*.sources` files whose keys go into `/etc/apt/keyrings` only when the
-  download holds exactly the pinned primary fingerprints. Another sources file for one
+  download holds exactly the pinned primary fingerprints (an already-installed pinned
+  keyring is reused offline under `--no-upgrade` and kept with a warning on a transient
+  key-download failure). Another sources file for one
   of those repositories is removed (apt refuses one repository with two keys), and a file
   that mixes one with other entries stops the run for a hand edit. On bare metal Debian's
   own sources become `debian.sources` on the RCAC mirror (updates, backports, every
   component, plus `security.debian.org`), and the matching lines in `sources.list` are
   commented out; guests keep the sources their image ships (ChromeOS rewrites `cros.list`
-  itself). apt runs noninteractively and keeps locally changed conffiles; debconf is
+  itself). apt runs noninteractively with download retries and keeps locally changed
+  conffiles; when packages from `<codename>-backports` are already installed (such as
+  Mesa 26.x in Android's Debian 13 Terminal image), ephemeral per-source apt preferences
+  align uninstalled sibling binaries (such as `libgbm-dev` and `mesa-va-drivers`) with
+  backports while keeping unrelated packages on stable. debconf is
   preseeded so VS Code doesn't add its own repository and clamav-daemon leaves
   `clamd.conf` to the script.
   Tributary, Balun, Switchworks, Crossdock and Carryout install from the `-amd64.deb`

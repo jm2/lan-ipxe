@@ -1101,6 +1101,346 @@ test_default_locale_link() (
     || fail 'a file is still written to /etc/default/locale (replaced by a link at boot)'
 )
 
+# Pre-installed backports packages (such as Mesa 26.x in Android's Debian 13
+# Terminal image): uninstalled sibling binaries from the same source package
+# (libgbm-dev, mesa-va-drivers) are aligned to <codename>-backports through an
+# ephemeral PreferencesParts directory while unrelated packages stay on stable.
+test_backports_sibling_pins() (
+  load_helpers
+  local root=${TEST_ROOT}/bpo sys_pref out pref_file
+  mkdir -p "${root}/work" "${root}/sys-pref"
+# shellcheck disable=SC2034  # read by sourced backports helpers
+  WORK_DIR=${root}/work CODENAME=trixie OS_VERSION_ID=13
+  sys_pref=${root}/sys-pref
+  printf 'Package: foo\nPin: release a=trixie\nPin-Priority: 600\n' >"${sys_pref}/10-custom.pref"
+
+  # Filter: only installed (ii/hi) packages matching ~bpo13+, deduplicated.
+  dpkg-query() {
+    printf 'ii \tmesa\t26.1.6-1~bpo13+1\n'
+    printf 'hi \tmesa\t26.1.6-1~bpo13+1\n'
+    printf 'ii \twayland\t1.26.0-1~bpo13+1+b1\n'
+    printf 'rc \tremoved-bpo\t1.0-1~bpo13+1\n'
+    printf 'un \tuninstalled-bpo\t1.0-1~bpo13+1\n'
+    printf 'ii \told-bpo\t1.0-1~bpo12+1\n'
+    printf 'ii \tother-rel\t1.0-1~bpo130+1\n'
+    printf 'ii \tstable-pkg\t25.0.7-2+deb13u1\n'
+  }
+  out=$(installed_backports_sources 13)
+  [[ ${out} == "$(printf 'mesa\nwayland')" ]] || fail "installed_backports_sources: ${out}"
+
+  # Default-Release unset -> priority 500; existing preferences.d symlinked.
+  apt-config() { return 0; }
+  prepare_backports_preferences "${sys_pref}" >/dev/null
+  [[ ${#APT_BACKPORTS_OPTS[@]} == 2 && ${APT_BACKPORTS_OPTS[0]} == -o \
+     && ${APT_BACKPORTS_OPTS[1]} == "Dir::Etc::PreferencesParts=${WORK_DIR}/apt-preferences.d" ]] \
+    || fail "unexpected APT_BACKPORTS_OPTS: ${APT_BACKPORTS_OPTS[*]}"
+  [[ -L ${WORK_DIR}/apt-preferences.d/10-custom.pref ]] \
+    || fail 'existing preferences.d file was not linked'
+  pref_file=${WORK_DIR}/apt-preferences.d/${BACKPORTS_PREF_FILE}
+  grep -Fxq 'Package: src:mesa:any' "${pref_file}" || fail 'missing src:mesa:any pin'
+  grep -Fxq 'Package: src:wayland:any' "${pref_file}" || fail 'missing src:wayland:any pin'
+  grep -Fxq 'Pin: release a=trixie-backports' "${pref_file}" || fail 'wrong backports release pin'
+  grep -Fxq 'Pin-Priority: 500' "${pref_file}" || fail 'expected priority 500 without Default-Release'
+
+  # Default-Release configured -> priority 990 (ties target release, < 1000).
+  apt-config() { printf 'trixie\n'; }
+  prepare_backports_preferences "${sys_pref}" >/dev/null
+  grep -Fxq 'Pin-Priority: 990' "${pref_file}" || fail 'expected priority 990 with Default-Release'
+
+  # No installed backports packages -> no-op.
+  dpkg-query() { printf 'ii \tbash\t5.2-1\n'; }
+  prepare_backports_preferences "${sys_pref}" >/dev/null
+  (( ${#APT_BACKPORTS_OPTS[@]} == 0 )) || fail "non-empty opts with no backports: ${APT_BACKPORTS_OPTS[*]}"
+
+  # End-to-end verification with the host apt-get solver when available.
+  if command -v apt-get >/dev/null; then
+    local sim=${root}/sim suite extra size sha
+    mkdir -p "${sim}/repo/dists/trixie/main/binary-amd64" \
+      "${sim}/repo/dists/trixie-backports/main/binary-amd64" \
+      "${sim}/etc/apt/sources.list.d" "${sim}/etc/apt/preferences.d" \
+      "${sim}/var/lib/dpkg" "${sim}/var/lib/apt/lists/partial" \
+      "${sim}/var/cache/apt/archives/partial"
+    cat >"${sim}/var/lib/dpkg/status" <<'STATUS'
+Package: mesa-libgallium
+Status: install ok installed
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Provides: mesa-va-drivers
+Breaks: mesa-va-drivers (<< 25.2.8-3)
+Replaces: mesa-va-drivers (<< 25.2.8-3)
+Description: mesa-libgallium
+
+Package: libgbm1
+Status: install ok installed
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Depends: mesa-libgallium (= 26.1.6-1~bpo13+1)
+Description: libgbm1
+
+Package: mesa-vulkan-drivers
+Status: install ok installed
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Depends: mesa-libgallium (= 26.1.6-1~bpo13+1)
+Description: mesa-vulkan-drivers
+
+STATUS
+    cat >"${sim}/repo/dists/trixie/main/binary-amd64/Packages" <<'PKGS_STABLE'
+Package: mesa-libgallium
+Architecture: amd64
+Source: mesa
+Version: 25.0.7-2+deb13u1
+Filename: pool/mesa-libgallium_25.0.7.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: mesa-libgallium
+
+Package: libgbm1
+Architecture: amd64
+Source: mesa
+Version: 25.0.7-2+deb13u1
+Depends: mesa-libgallium (= 25.0.7-2+deb13u1)
+Filename: pool/libgbm1_25.0.7.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: libgbm1
+
+Package: libgbm-dev
+Architecture: amd64
+Source: mesa
+Version: 25.0.7-2+deb13u1
+Depends: libgbm1 (= 25.0.7-2+deb13u1)
+Filename: pool/libgbm-dev_25.0.7.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: libgbm-dev
+
+Package: mesa-va-drivers
+Architecture: amd64
+Source: mesa
+Version: 25.0.7-2+deb13u1
+Depends: mesa-libgallium (= 25.0.7-2+deb13u1)
+Filename: pool/mesa-va-drivers_25.0.7.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: mesa-va-drivers
+
+Package: mesa-vulkan-drivers
+Architecture: amd64
+Source: mesa
+Version: 25.0.7-2+deb13u1
+Depends: mesa-libgallium (= 25.0.7-2+deb13u1)
+Filename: pool/mesa-vulkan-drivers_25.0.7.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: mesa-vulkan-drivers
+
+Package: libsdl3-dev
+Architecture: amd64
+Source: libsdl3
+Version: 3.2.10+ds-1
+Depends: libgbm-dev
+Filename: pool/libsdl3-dev_3.2.10.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: libsdl3-dev
+
+Package: unrelated-pkg
+Architecture: amd64
+Source: unrelated
+Version: 1.0-1
+Filename: pool/unrelated_1.0.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: unrelated
+
+PKGS_STABLE
+    cat >"${sim}/repo/dists/trixie-backports/main/binary-amd64/Packages" <<'PKGS_BPO'
+Package: mesa-libgallium
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Provides: mesa-va-drivers
+Breaks: mesa-va-drivers (<< 25.2.8-3)
+Replaces: mesa-va-drivers (<< 25.2.8-3)
+Filename: pool/mesa-libgallium_26.1.6.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: mesa-libgallium
+
+Package: libgbm1
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Depends: mesa-libgallium (= 26.1.6-1~bpo13+1)
+Filename: pool/libgbm1_26.1.6.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: libgbm1
+
+Package: libgbm-dev
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Depends: libgbm1 (= 26.1.6-1~bpo13+1)
+Filename: pool/libgbm-dev_26.1.6.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: libgbm-dev
+
+Package: mesa-va-drivers
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Depends: mesa-libgallium (>= 26.1.6-1~bpo13+1)
+Filename: pool/mesa-va-drivers_26.1.6.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: mesa-va-drivers
+
+Package: mesa-vulkan-drivers
+Architecture: amd64
+Source: mesa
+Version: 26.1.6-1~bpo13+1
+Depends: mesa-libgallium (= 26.1.6-1~bpo13+1)
+Filename: pool/mesa-vulkan-drivers_26.1.6.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: mesa-vulkan-drivers
+
+Package: unrelated-pkg
+Architecture: amd64
+Source: unrelated
+Version: 2.0-1~bpo13+1
+Filename: pool/unrelated_2.0.deb
+Size: 100
+SHA256: 0000000000000000000000000000000000000000000000000000000000000000
+Description: unrelated backport
+
+PKGS_BPO
+    for suite in trixie trixie-backports; do
+      extra=''
+      [[ ${suite} == trixie-backports ]] && extra=$'NotAutomatic: yes\nButAutomaticUpgrades: yes\n'
+      size=$(stat -c %s "${sim}/repo/dists/${suite}/main/binary-amd64/Packages")
+      sha=$(sha256sum "${sim}/repo/dists/${suite}/main/binary-amd64/Packages" | awk '{print $1}')
+      printf 'Origin: Debian\nSuite: %s\nCodename: %s\nDate: Fri, 18 Dec 2026 00:00:00 UTC\nArchitectures: amd64\nComponents: main\n%sSHA256:\n %s %s main/binary-amd64/Packages\n' \
+        "${suite}" "${suite}" "${extra}" "${sha}" "${size}" >"${sim}/repo/dists/${suite}/Release"
+    done
+    printf 'deb [trusted=yes] file://%s/repo trixie main\ndeb [trusted=yes] file://%s/repo trixie-backports main\n' \
+      "${sim}" "${sim}" >"${sim}/etc/apt/sources.list"
+    local apt_opts=(
+      -o "Dir::Etc=${sim}/etc/apt"
+      -o "Dir::Etc::sourcelist=${sim}/etc/apt/sources.list"
+      -o "Dir::Etc::sourceparts=${sim}/etc/apt/sources.list.d"
+      -o "Dir::Etc::preferences=${sim}/etc/apt/preferences"
+      -o "Dir::Etc::preferencesparts=${sim}/etc/apt/preferences.d"
+      -o "Dir::State=${sim}/var/lib/apt"
+      -o "Dir::State::status=${sim}/var/lib/dpkg/status"
+      -o "Dir::Cache=${sim}/var/cache/apt"
+      -o "APT::Architecture=amd64"
+    )
+    apt-get "${apt_opts[@]}" update -qq >/dev/null 2>&1 || fail 'synthetic apt-get update failed'
+    if apt-get "${apt_opts[@]}" -s install libsdl3-dev mesa-va-drivers mesa-vulkan-drivers unrelated-pkg >/dev/null 2>&1; then
+      fail 'unpinned synthetic Mesa backports install unexpectedly succeeded'
+    fi
+    dpkg-query() { command dpkg-query --admindir="${sim}/var/lib/dpkg" "$@"; }
+    apt-config() { return 0; }
+    prepare_backports_preferences "${sim}/etc/apt/preferences.d" >/dev/null
+    out=$(apt-get "${apt_opts[@]}" "${APT_BACKPORTS_OPTS[@]}" -s install \
+      libsdl3-dev mesa-va-drivers mesa-vulkan-drivers unrelated-pkg 2>&1) \
+      || fail "pinned synthetic Mesa backports install failed: ${out}"
+    grep -Fq 'Inst libgbm-dev (26.1.6-1~bpo13+1 trixie-backports' <<<"${out}" \
+      || fail "libgbm-dev did not resolve from backports: ${out}"
+    grep -Fq 'Inst mesa-va-drivers (26.1.6-1~bpo13+1 trixie-backports' <<<"${out}" \
+      || fail "mesa-va-drivers did not resolve from backports: ${out}"
+    grep -Fq 'Inst unrelated-pkg (1.0-1 trixie' <<<"${out}" \
+      || fail "unrelated-pkg did not stay on stable: ${out}"
+  fi
+)
+
+# import_apt_key: fresh downloads require the exact pinned key; an
+# already-installed pinned regular keyring is reused offline under --no-upgrade
+# and kept with a warning on transient download failures (symlinks, tampered
+# files and downloaded pin mismatches still fail closed).
+test_import_apt_key_resilience() (
+  load_helpers
+  local root=${TEST_ROOT}/key-resilience log=${TEST_ROOT}/key-calls out
+  mkdir -p "${root}/work" "${root}/keyrings"
+# shellcheck disable=SC2034  # read by sourced import_apt_key
+  WORK_DIR=${root}/work APT_KEYRING_DIR=${root}/keyrings NO_UPGRADE=0
+  : >"${log}"
+  apt_key_matches() { [[ -s $1 ]] && grep -Fxq 'PINNED-KEY' "$1"; }
+  put_file() {
+    shift # -s
+    printf 'put_file %s -> %s (%s)\n' "$1" "$2" "$3" >>"${log}"
+    cp -- "$1" "$2"
+  }
+  # 1. Fresh download succeeds and verifies pin.
+  curl() {
+    local out_f=''
+    printf 'curl %s\n' "$*" >>"${log}"
+    while (( $# )); do [[ $1 == -o ]] && out_f=$2; shift; done
+    printf 'PINNED-KEY\n' >"${out_f}"
+  }
+  import_apt_key vscode >/dev/null
+  grep -q '^curl ' "${log}" || fail 'fresh import_apt_key did not run curl'
+  grep -Fxq 'PINNED-KEY' "${root}/keyrings/microsoft.asc" || fail 'fresh key was not installed'
+
+  # 2. --no-upgrade reuses an already-installed pinned regular keyring offline.
+  : >"${log}"
+# shellcheck disable=SC2034  # read by sourced import_apt_key
+  NO_UPGRADE=1
+  import_apt_key vscode >/dev/null
+  ! grep -q '^curl ' "${log}" || fail '--no-upgrade ran curl with a pinned keyring present'
+  grep -q '^put_file ' "${log}" || fail '--no-upgrade did not verify/ensure keyring permissions'
+
+  # 3. Normal run with transient curl failure warns and keeps the installed pinned key.
+  : >"${log}"
+# shellcheck disable=SC2034  # read by sourced import_apt_key
+  NO_UPGRADE=0
+  curl() { printf 'curl-fail\n' >>"${log}"; return 6; }
+  out=$(import_apt_key vscode 2>&1)
+  grep -Fq 'keeping the installed pinned key' <<<"${out}" \
+    || fail "transient curl failure did not warn and keep installed key: ${out}"
+  grep -q '^put_file ' "${log}" || fail 'fallback did not ensure keyring permissions'
+
+  # 4. Downloaded key with wrong fingerprint STILL fails closed even with a valid installed key.
+  curl() {
+    local out_f=''
+    while (( $# )); do [[ $1 == -o ]] && out_f=$2; shift; done
+    printf 'WRONG-KEY\n' >"${out_f}"
+  }
+  if (import_apt_key vscode) >/dev/null 2>&1; then
+    fail 'a downloaded fingerprint mismatch fell back instead of failing'
+  fi
+
+  # 5. Symlinked or tampered installed keyring is never reused on curl failure or --no-upgrade.
+  curl() { return 6; }
+  printf 'TAMPERED\n' >"${root}/keyrings/microsoft.asc"
+  if (import_apt_key vscode) >/dev/null 2>&1; then
+    fail 'a tampered keyring was kept on curl failure'
+  fi
+  printf 'PINNED-KEY\n' >"${root}/real.asc"
+  ln -sfn "${root}/real.asc" "${root}/keyrings/microsoft.asc"
+  if (import_apt_key vscode) >/dev/null 2>&1; then
+    fail 'a symlinked keyring was kept on curl failure'
+  fi
+# shellcheck disable=SC2034  # read by sourced import_apt_key
+  NO_UPGRADE=1
+  if (import_apt_key vscode) >/dev/null 2>&1; then
+    fail '--no-upgrade accepted a symlinked keyring'
+  fi
+  rm -f "${root}/keyrings/microsoft.asc"
+# shellcheck disable=SC2034  # read by sourced import_apt_key
+  NO_UPGRADE=0
+  if (import_apt_key vscode) >/dev/null 2>&1; then
+    fail 'curl failure with no installed keyring succeeded'
+  fi
+)
+
 test_argument_parsing
 printf 'PASS argument parsing, refusals (games profiles, full in a guest, non-Debian)\n'
 test_profile_selection
@@ -1121,6 +1461,10 @@ test_apt_sources
 printf 'PASS vendor sources: duplicates, shipped files, debian.sources, sources.list entries\n'
 test_apt_key_pins
 printf 'PASS repository key fingerprint pins\n'
+test_import_apt_key_resilience
+printf 'PASS repository key import: --no-upgrade reuse, transient download fallback, fail-closed pin check\n'
+test_backports_sibling_pins
+printf 'PASS backports sibling pinning aligns uninstalled Mesa siblings without pulling unrelated packages\n'
 test_install_release_deb
 printf 'PASS jm2 release packages: digest gate, current and --no-upgrade skips\n'
 test_rtl_firmware_dpkg_owned
