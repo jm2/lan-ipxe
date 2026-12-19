@@ -57,11 +57,12 @@
 #         the matching one-line entries in /etc/apt/sources.list are
 #         commented out. Guests keep the sources their image ships.
 #   2. G  CA-bundle symlinks at the Fedora-style paths some tools hard-code
-#   3. G  apt full-upgrade (unless --no-upgrade) and the package set; the
-#         retired Lutris package is purged first, and distro rustc/cargo are
-#         swapped for Debian's rustup in one transaction. Then the latest
-#         Tributary, Balun, Switchworks, Crossdock and Carryout release .debs
-#         (SHA-256 from GitHub's release metadata).
+#   3. G  apt full-upgrade (unless --no-upgrade) and the package set; retired
+#         Lutris and Node.js/npm (with unused deps) are purged first, and
+#         distro rustc/cargo are swapped for Debian's rustup in one
+#         transaction. Then the latest Tributary, Balun, Switchworks,
+#         Crossdock and Carryout release .debs (SHA-256 from GitHub's release
+#         metadata).
 #      M  full: Steam (contrib, with i386 enabled on amd64), Plex, the latest
 #         Navidrome release .deb, and OwnTone built into a .deb from its
 #         checksummed release tarball with files/deb/owntone
@@ -180,6 +181,8 @@ ANTIGRAVITY_DESKTOP_MANIFEST_BASE=https://antigravity-hub-auto-updater-974169037
 # Its config and sessions under ~/.config/goose and ~/.local/share/goose stay.
 GOOSE_DESKTOP_FLATPAK=io.github.block.Goose
 GOOSE_DESKTOP_MARKER=${XDG_STATE_HOME:-${HOME}/.local/state}/lan-ipxe/goose-desktop.release
+# Node.js and npm are retired on every workstation (purged with unused deps).
+NODEJS_RETIRED_PKGS=(npm nodejs)
 CODEX_INSTALLER_URL=https://chatgpt.com/codex/install.sh
 CLAUDE_INSTALLER_URL=https://claude.ai/install.sh
 ZED_VERSION=
@@ -352,7 +355,6 @@ PKGS=(
   meson
   nano
   nmap
-  nodejs
   openssl
   pacman-package-manager
   pigz
@@ -399,8 +401,8 @@ PKGS=(
 # Bare metal and ChromeOS (Crostini/Baguette), skipped in Android Terminal /
 # Googlebook guests: browsers the Android host already runs natively, USB/L2
 # tools that have no passthrough or host ADB bridge in AVF, heavy media,
-# cross-compile and high-fan-out packages (fonts-noto-cjk, libboost-all-dev,
-# maven and npm expand to ~590 extra .debs in Debian), and background
+# cross-compile and high-fan-out packages (fonts-noto-cjk, libboost-all-dev
+# and maven pull in large dependency trees in Debian), and background
 # unattended-upgrades in a low-RAM VM.
 PKGS_NON_ANDROID=(
   adb
@@ -416,7 +418,6 @@ PKGS_NON_ANDROID=(
   meld
   mpv
   ndisc6
-  npm
   qdl
   unattended-upgrades
   vlc
@@ -2749,6 +2750,27 @@ purge_lutris_debian() {
   note "Lutris: purged (retired; ~/Games and its settings stay)"
 }
 
+# Node.js and npm are retired on every workstation (purged along with any
+# pulled-in automatic dependencies such as Debian's node-* packages).
+purge_nodejs_debian() {
+  local pkg installed=()
+  for pkg in "${NODEJS_RETIRED_PKGS[@]}"; do
+    if deb_installed "${pkg}"; then
+      installed+=("${pkg}")
+    fi
+  done
+  if (( ! ${#installed[@]} )); then
+    note "Node.js/npm: absent"
+    return 0
+  fi
+  apt_get purge --auto-remove "${installed[@]}" \
+    || die "could not purge Node.js/npm package(s): ${installed[*]}"
+  for pkg in "${installed[@]}"; do
+    ! deb_installed "${pkg}" || die "${pkg} is still installed"
+  done
+  note "Node.js/npm: purged ${installed[*]} (retired, with unused dependencies)"
+}
+
 # Navidrome publishes no apt repository. Install its official release .deb
 # only after checking the digest GitHub publishes for that exact asset; the
 # package's own scripts create its user and keep its configuration.
@@ -3844,12 +3866,12 @@ print_plan() {
     if (( IS_ANDROID )); then
       printf '       Android/Googlebook tailoring: host-native Antigravity Desktop, Chrome and\n'
       printf '       Chromium, USB/L2 tools, heavy media/cross-compile/high-fan-out packages\n'
-      printf '       (fonts-noto-cjk, libboost-all-dev, maven, npm) and background\n'
+      printf '       (fonts-noto-cjk, libboost-all-dev, maven) and background\n'
       printf '       unattended-upgrades are skipped; caches target local ext4; Weston panel\n'
       printf '       launchers are rendered into ~/.config/weston.ini\n'
     fi
   fi
-  printf 'PLAN: purge Lutris (~/Games and its settings stay); retire OpenCode (native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, its Flatpak; its config stays)\n'
+  printf 'PLAN: purge Lutris (~/Games and its settings stay) and Node.js/npm (with unused dependencies); retire OpenCode (native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher) and goose (~/.local/bin/goose, its Flatpak; its config stays)\n'
   printf 'PLAN: remove other sources files for the repositories below (apt rejects one repository with two keys); stop at one that mixes them with other entries\n'
   printf 'PLAN: %d vendor apt repositories (deb822, keys pinned by fingerprint in %s):\n' "${#SELECTED_REPOS[@]}" "${APT_KEYRING_DIR}"
   for repo in "${SELECTED_REPOS[@]}"; do
@@ -4144,6 +4166,10 @@ check_state() {
   done < <(goose_leftovers "${HOME}")
   ! deb_installed lutris \
     || check_report DRIFT "package lutris: installed (Lutris is retired)"
+  for pkg in "${NODEJS_RETIRED_PKGS[@]}"; do
+    ! deb_installed "${pkg}" \
+      || check_report DRIFT "package ${pkg}: installed (Node.js/npm is retired)"
+  done
   for id in "${SELECTED_FLATPAKS[@]}"; do
     if flatpak info --system "${id}" >/dev/null 2>&1; then
       check_report CURRENT "flatpak ${id}"
@@ -4362,9 +4388,12 @@ for ca_link in "${CA_BUNDLE_LINKS[@]}"; do
 done
 
 #--- 3. Packages ------------------------------------------------------------
-# Before the upgrade, so a retired Lutris is not updated first.
+# Before the upgrade, so retired Lutris and Node.js/npm are not updated first.
 log "Lutris retirement"
 purge_lutris_debian
+
+log "Node.js/npm retirement"
+purge_nodejs_debian
 
 log "Rust packages (rustup replaces the distro toolchain)"
 replace_distro_rust

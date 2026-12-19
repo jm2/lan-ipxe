@@ -77,9 +77,9 @@
 #      it, and the AUR/pacman antigravity, antigravity-cli, claude-code and
 #      openai-codex packages they replace are removed. OpenCode (CLI and
 #      desktop) and goose (CLI and Desktop) are purged before the package
-#      steps, as is the retired Lutris package (its game installs and
-#      settings in the home directory stay); Crush comes from Charm's
-#      crush-bin AUR package (step 12)
+#      steps, as are the retired Lutris package (its game installs and
+#      settings in the home directory stay) and Node.js/npm (with unused
+#      dependencies); Crush comes from Charm's crush-bin AUR package (step 12)
 #   8. ClamAV: freshclam daemon + one-time DB bootstrap, clamav-daemon (socket
 #      path /run/clamav/clamd.ctl), notify-only on-access scanning of the
 #      invoking user's ~/Downloads, and a mount-table watcher that
@@ -185,6 +185,8 @@ RETIRED_GNOME_EXTENSION_UUIDS=dash-to-panel@jderose9.github.com,Vitals@CoreCodin
 # Its config and sessions under ~/.config/goose and ~/.local/share/goose stay.
 GOOSE_DESKTOP_FLATPAK=io.github.block.Goose
 GOOSE_DESKTOP_MARKER=${XDG_STATE_HOME:-${HOME}/.local/state}/lan-ipxe/goose-desktop.release
+# Node.js and npm are retired on every workstation (removed with unused deps).
+NODEJS_RETIRED_PKGS=(npm nodejs nodejs-lts-krypton nodejs-lts-jod nodejs-lts-iron)
 # Switchworks (coding-agent control plane) is not in the AUR; its GitHub
 # releases ship an Arch package, verified against the release's SHA-256.
 SWITCHWORKS_RELEASE_API=https://api.github.com/repos/jm2/switchworks/releases/latest
@@ -2099,6 +2101,27 @@ purge_lutris_arch() {
   fi
 }
 
+# Node.js and npm are retired on every workstation (removed with any pulled-in
+# dependencies via pacman -Rns).
+purge_nodejs_arch() {
+  local pkg installed=()
+  for pkg in "${NODEJS_RETIRED_PKGS[@]}"; do
+    if pkg_installed "${pkg}"; then
+      installed+=("${pkg}")
+    fi
+  done
+  if (( ! ${#installed[@]} )); then
+    note "Node.js/npm: absent"
+    return 0
+  fi
+  sudo pacman -Rns --noconfirm "${installed[@]}" \
+    || die "could not remove Node.js/npm package(s): ${installed[*]}"
+  for pkg in "${installed[@]}"; do
+    pkg_installed "${pkg}" && die "${pkg} is still installed"
+  done
+  note "Node.js/npm: removed ${installed[*]} (retired, with unused dependencies)"
+}
+
 # The retired comtrya manifest explicitly removed the standalone runtime before
 # requesting the full JDK. Preserve that one-time migration: jre-openjdk and
 # jdk-openjdk conflict, so leaving the old package installed makes the
@@ -3333,6 +3356,10 @@ run_check() {
     report DRIFT "goose: ${entry} installed (goose is retired)"
   done < <(goose_leftovers "${HOME}")
   pkg_installed lutris && report DRIFT "lutris: installed (Lutris is retired)"
+  for package in "${NODEJS_RETIRED_PKGS[@]}"; do
+    pkg_installed "${package}" \
+      && report DRIFT "${package}: installed (Node.js/npm is retired)"
+  done
   if pacman -Q switchworks &>/dev/null; then
     report CURRENT "switchworks: $(pacman -Q switchworks)"
   else
@@ -3446,7 +3473,7 @@ print_plan() {
   else
     printf 'PLAN: game-packages repository not used by core; left as configured\n'
   fi
-  printf 'PLAN: remove legacy antigravity-ide / Antigravity < 2.0, vscodium-bin, OpenCode (%s; native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher), goose (~/.local/bin/goose, Flatpak %s; its config stays) and the lutris package (~/Games and its settings stay) if installed\n' \
+  printf 'PLAN: remove legacy antigravity-ide / Antigravity < 2.0, vscodium-bin, OpenCode (%s; native ~/.opencode/bin, its shell PATH lines, desktop AppImage/launcher), goose (~/.local/bin/goose, Flatpak %s; its config stays), the lutris package (~/Games and its settings stay) and Node.js/npm (with unused dependencies) if installed\n' \
     "${OPENCODE_PKGS[*]}" "${GOOSE_DESKTOP_FLATPAK}"
   if (( NO_UPGRADE )); then
     printf 'PLAN: --no-upgrade: skip pacman -Syu; refuse unless every repository sync DB exists\n'
@@ -3614,6 +3641,7 @@ purge_replaced_editor_arch
 purge_opencode_arch
 remove_goose_arch
 purge_lutris_arch
+purge_nodejs_arch
 
 #--- 1. [multilib] ----------------------------------------------------------
 # Only the full profile needs it; core leaves an already-enabled repository

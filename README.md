@@ -483,9 +483,9 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   from rustup: an installed distro `rust` (and its split packages) is replaced by
   `rustup`, and each user gets the stable toolchain with rustfmt, clippy, and
   rust-analyzer. `[multilib]` is enabled only by the full profile, which adds Steam,
-  the lib32 graphics stack, and the AUR games. Lutris is retired: every core or full
-  run removes the package (`pacman -Rns`), leaving `~/Games` and its settings in the
-  home directory. Full also adds the LAN's
+  the lib32 graphics stack, and the AUR games. Lutris and Node.js/npm are retired:
+  every core or full run removes them (`pacman -Rns`, with unused dependencies),
+  leaving `~/Games` and Lutris's settings in the home directory. Full also adds the LAN's
   `[game-packages]` repository (crossdock on enthoo): crossdock's key from
   `files/keys/game-packages.asc`, pinned by fingerprint and locally signed with
   `pacman-key`, and `Include = /etc/pacman.d/game-packages.conf` at the end of
@@ -529,8 +529,9 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   by page cache when a library of ~12,000 files is indexed) to 1G. A server whose
   configuration changed is restarted only if it is running. Full also adds Steam with its
   i686 libraries (x86_64), the io.jor.* game Flatpaks, and desktop media apps.
-  Lutris is retired: every core or full run removes the package, leaving `~/Games`
-  and its settings in the home directory.
+  Lutris and Node.js/npm are retired: every core or full run removes them (with
+  unused dependencies for Node.js/npm), leaving `~/Games` and Lutris's settings in
+  the home directory.
   Full on x86_64 also adds the LAN's `game-packages` repo (crossdock on enthoo) with
   `repo_gpgcheck=1` against the vendored, fingerprint-pinned key and
   `skip_if_unavailable=True`, so dnf carries on without it off the LAN.
@@ -623,7 +624,7 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   Android/Googlebook guests skip host-native duplicates (Antigravity Desktop, Chrome,
   Chromium — keeping `agy` CLI), USB/L2 tools (`adb`, `fastboot`, `arp-scan`, `ndisc6`,
   `qdl`), heavy media, cross-compile and high-fan-out packages (`fonts-noto-cjk`,
-  `libboost-all-dev`, `maven`, `npm`) and background unattended-upgrades, point
+  `libboost-all-dev`, `maven`) and background unattended-upgrades, point
   high-churn tool caches at local `ext4` (`/etc/profile.d/90-android-guest-caches.sh`,
   away from the `virtiofs` `/mnt/shared` mount), expose Weston/Sommelier display sockets
   and software Vulkan/Wayland Ozone defaults across login shells, non-login shells and
@@ -670,7 +671,8 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   checksummed release into `~/.local/bin`. Antigravity, Codex, Claude Code and Zed
   install exactly as on Fedora (the installers are shared code, and a test keeps the
   copies identical), and OpenCode and goose are purged the same way. Debian's `rustup`
-  replaces an installed `rustc`/`cargo` toolchain in one transaction. Lutris is purged.
+  replaces an installed `rustc`/`cargo` toolchain in one transaction. Lutris and
+  Node.js/npm (with unused dependencies) are purged.
   Debian's non-login shells never read `/etc/profile.d`, so the Arch-style prompt
   replaces `/etc/bash.bashrc` and Debian's copy is moved aside with `dpkg-divert`.
   Full adds Plex (amd64 and arm64), the Navidrome release `.deb`, OwnTone built

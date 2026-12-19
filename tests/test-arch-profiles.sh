@@ -97,9 +97,11 @@ test_profile_selection() (
     array_contains "${package}" "${PKGS_OFFICIAL[@]}" \
       || fail "full official set omits ${package}"
   done
-  # Lutris is retired: in no profile's official or AUR set.
-  ! array_contains lutris "${PKGS_OFFICIAL[@]}" "${PKGS_AUR[@]}" \
-    || fail 'full still installs the retired lutris'
+  # Lutris and Node.js/npm are retired: in no profile's official or AUR set.
+  for package in lutris nodejs npm; do
+    ! array_contains "${package}" "${PKGS_OFFICIAL[@]}" "${PKGS_AUR[@]}" \
+      || fail "full still installs the retired ${package}"
+  done
   for package in "${games_aur[@]}" makemkv; do
     array_contains "${package}" "${PKGS_AUR[@]}" \
       || fail "full AUR set omits ${package}"
@@ -164,9 +166,11 @@ test_dry_run_is_offline() {
       grep -Eq '^  steam$' <<<"${output}" || fail 'full dry-run omits steam'
       grep -Fq 'enable [multilib]' <<<"${output}" || fail 'full dry-run omits [multilib]'
     fi
-    ! grep -Eq '^  lutris$' <<<"${output}" || fail "${profile} dry-run installs the retired lutris"
+    ! grep -Eq '^  (lutris|nodejs|npm)$' <<<"${output}" || fail "${profile} dry-run installs retired lutris/nodejs/npm"
     grep -Fq 'the lutris package (~/Games and its settings stay)' <<<"${output}" \
       || fail "${profile} dry-run does not announce the Lutris removal"
+    grep -Fq 'Node.js/npm (with unused dependencies)' <<<"${output}" \
+      || fail "${profile} dry-run does not announce the Node.js/npm removal"
     grep -Eq '^  rustup$' <<<"${output}" || fail "${profile} dry-run omits rustup"
   done
   output=$(HOME=${home} PATH=${shims}:${PATH} "${SCRIPT}" --dry-run --no-upgrade) \
@@ -268,6 +272,11 @@ test_check_exit_codes() (
   rc=0; output=$(run_check) || rc=$?
   [[ ${rc} == 2 && ${output} == *'lutris: installed (Lutris is retired)'* ]] \
     || fail 'check did not flag the retired lutris package'
+  installed=' npm nodejs '
+  rc=0; output=$(run_check) || rc=$?
+  [[ ${rc} == 2 && ${output} == *'npm: installed (Node.js/npm is retired)'* \
+     && ${output} == *'nodejs: installed (Node.js/npm is retired)'* ]] \
+    || fail 'check did not flag retired npm/nodejs packages'
   rm -f -- "${HOME}/.local/bin/claude"
   installed=' '
   rc=0; output=$(run_check) || rc=$?
@@ -826,11 +835,38 @@ test_lutris_retirement() (
   fi
 )
 
+# Node.js and npm are retired: installed packages (including LTS streams) are
+# removed once with pacman -Rns (taking unused dependencies with them).
+test_nodejs_retirement() (
+  load_helpers
+  local db=${TEST_ROOT}/installed-nodejs log=${TEST_ROOT}/nodejs-calls
+  printf 'npm\nnodejs-lts-jod\n' >"${db}"
+  : >"${log}"
+  pacman() { [[ $1 == -Q ]] && grep -Fxq -- "$2" "${db}" && printf '%s 1.0-1\n' "$2"; }
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    [[ $1 == pacman && $2 == -Rns ]] && : >"${db}"
+  }
+  purge_nodejs_arch >/dev/null
+  [[ $(cat "${log}") == 'pacman -Rns --noconfirm npm nodejs-lts-jod' ]] \
+    || fail "unexpected Node.js/npm removal: $(cat "${log}")"
+  : >"${log}"
+  purge_nodejs_arch >/dev/null
+  [[ ! -s ${log} ]] || fail 'Node.js/npm removal ran again with Node.js/npm absent'
+  printf 'nodejs\n' >"${db}"
+  sudo() { :; }
+  if (purge_nodejs_arch) >/dev/null 2>&1; then
+    fail 'a Node.js/npm removal that left nodejs installed did not fail'
+  fi
+)
+
 test_game_repo_install
 printf 'PASS Arch game-packages installs, AUR replacement and off-LAN AUR fallback\n'
 printf 'PASS Arch game-packages repository: every profile, pinned key, LAN-only include\n'
 test_lutris_retirement
 printf 'PASS Arch removes the retired Lutris package once\n'
+test_nodejs_retirement
+printf 'PASS Arch removes retired Node.js/npm packages with unused deps once\n'
 test_check_managed_file_root_only
 printf 'PASS Arch --check inspects root-only files through cached sudo (NOTE without it)\n'
 test_profile_selection

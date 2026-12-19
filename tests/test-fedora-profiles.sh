@@ -96,7 +96,7 @@ test_profile_selection() {
           clang clang-devel freerdp freerdp-devel libsecret-devel libwinpr-devel uv \
           ffmpeg ffmpeg-devel gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld \
           gstreamer1-plugins-ugly mesa-va-drivers-freeworld \
-          golang nodejs cockpit-machines cockpit-podman transmission-cli \
+          golang cockpit-machines cockpit-podman transmission-cli \
           aide audit clamav clamav-update clamd firewalld; do
         has_line "${item}" "${pkgs}" || fail "${arch}/${profile}: omits core package ${item}"
       done
@@ -136,10 +136,14 @@ test_profile_selection() {
       for item in goose goose-desktop; do
         ! has_line "${item}" "${tools}" || fail "${arch}/${profile}: still installs retired ${item}"
       done
-      # Lutris is retired: never installed, and the plan says it is removed.
-      ! has_line lutris "${pkgs}" || fail "${arch}/${profile}: still installs retired lutris"
+      # Lutris and Node.js/npm are retired: never installed, and the plan announces removal.
+      for item in lutris nodejs npm; do
+        ! has_line "${item}" "${pkgs}" || fail "${arch}/${profile}: still installs retired ${item}"
+      done
       [[ ${out} == *'the Lutris package (~/Games and its settings stay)'* ]] \
         || fail "${arch}/${profile}: plan does not announce the Lutris removal"
+      [[ ${out} == *'Node.js/npm (with unused dependencies)'* ]] \
+        || fail "${arch}/${profile}: plan does not announce the Node.js/npm removal"
       # Claude Code self-updates natively; its RPM repo and the unused NVIDIA repo are retired.
       for item in claude-code rpmfusion-nonfree-nvidia-driver; do
         ! has_line "${item}" "${pkgs}" || fail "${arch}/${profile}: still requests package ${item}"
@@ -323,6 +327,39 @@ test_lutris_retirement() (
   fi
   grep -Fq 'package lutris: installed (Lutris is retired)' <<<"$(declare -f check_state)" \
     || fail '--check does not report an installed Lutris'
+)
+
+# Node.js and npm are retired: installed packages (plain or versioned streams)
+# are removed once with clean_requirements_on_remove=True, and reported as drift.
+test_nodejs_retirement() (
+  local db=${TEST_ROOT}/installed-nodejs log=${TEST_ROOT}/nodejs-calls
+  printf '%s\n' nodejs22 nodejs22-npm npm bash >"${db}"
+  : >"${log}"
+  set --
+  # shellcheck disable=SC1090
+  source <(sed '/^#--- Preflight/,$d' "${SCRIPT}")
+  rpm() {
+    [[ $* == "-qa --qf %{NAME}\\n" ]] || fail "unexpected rpm call: $*"
+    cat "${db}"
+  }
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    [[ $1 == dnf && $* == *' remove '* ]] && printf 'bash\n' >"${db}"
+  }
+  remove_nodejs_fedora >/dev/null
+  [[ $(cat "${log}") == 'dnf -y --setopt=clean_requirements_on_remove=True remove nodejs22 nodejs22-npm npm' ]] \
+    || fail "unexpected Node.js/npm removal: $(cat "${log}")"
+  : >"${log}"
+  remove_nodejs_fedora >/dev/null
+  [[ ! -s ${log} ]] || fail 'Node.js/npm removal ran again with Node.js/npm absent'
+  # A removal that leaves a package behind fails closed.
+  printf '%s\n' nodejs bash >"${db}"
+  sudo() { :; }
+  if (remove_nodejs_fedora) >/dev/null 2>&1; then
+    fail 'a Node.js/npm removal that left nodejs installed did not fail'
+  fi
+  grep -Fq "package \${id}: installed (Node.js/npm is retired)" <<<"$(declare -f check_state)" \
+    || fail '--check does not report installed Node.js/npm packages'
 )
 
 # Fedora 45: protobuf3-c obsoletes protobuf-c; the repair must bypass both the
@@ -822,6 +859,8 @@ test_distro_rust_purge
 printf 'PASS Fedora purges installed distro Rust packages before rustup\n'
 test_lutris_retirement
 printf 'PASS Fedora removes the retired Lutris package once; --check reports it\n'
+test_nodejs_retirement
+printf 'PASS Fedora removes retired Node.js/npm packages with unused deps once; --check reports them\n'
 test_protobuf_c_restore
 test_ffmpeg_swap
 printf 'PASS Fedora swaps ffmpeg-free for RPM Fusion ffmpeg once\n'

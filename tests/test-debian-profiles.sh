@@ -122,17 +122,19 @@ test_profile_selection() {
         [[ -n ${pkgs} && -n ${flatpaks} && -n ${repos} && -n ${tools} && -n ${files} ]] \
           || fail "${id}: dry-run plan sections are empty"
 
-        # Rust comes from rustup only; Lutris is retired everywhere.
-        for item in rustc cargo rust-clippy rustfmt rust-analyzer lutris; do
+        # Rust comes from rustup only; Lutris and Node.js/npm are retired everywhere.
+        for item in rustc cargo rust-clippy rustfmt rust-analyzer lutris nodejs npm; do
           ! has_line "${item}" "${pkgs}" || fail "${id}: requests ${item}"
         done
         has_line rustup "${pkgs}" || fail "${id}: omits the rustup package"
         [[ ${out} == *'purge Lutris'* ]] || fail "${id}: plan does not announce the Lutris purge"
+        [[ ${out} == *'Node.js/npm (with unused dependencies)'* ]] \
+          || fail "${id}: plan does not announce the Node.js/npm purge"
 
         # The developer surface, in every environment.
         for item in code crush gh powershell sing-box clang \
             libclang-dev freerdp3-dev libwinpr3-dev libsecret-1-dev ffmpeg libavcodec-dev \
-            golang-go nodejs flatpak libfuse2t64 build-essential \
+            golang-go flatpak libfuse2t64 build-essential \
             transmission-cli locales; do
           has_line "${item}" "${pkgs}" || fail "${id}: omits core package ${item}"
         done
@@ -159,7 +161,7 @@ test_profile_selection() {
         if [[ ${guest} == android ]]; then
           for item in google-chrome-stable chromium adb fastboot arp-scan ndisc6 qdl \
               fonts-noto-cjk g++-mingw-w64-x86-64 libboost-all-dev libz-mingw-w64-dev \
-              maven npm vlc mpv meld unattended-upgrades; do
+              maven vlc mpv meld unattended-upgrades; do
             ! has_line "${item}" "${pkgs}" || fail "${id}: android guest installs ${item}"
           done
           ! grep -q '^google-chrome (' <<<"${repos}" || fail "${id}: android guest adds google-chrome repo"
@@ -180,7 +182,7 @@ test_profile_selection() {
             || fail "${id}: android guest does not skip unattended-upgrades"
         else
           for item in chromium google-chrome-stable unattended-upgrades adb qdl vlc \
-              fonts-noto-cjk libboost-all-dev maven npm; do
+              fonts-noto-cjk libboost-all-dev maven; do
             has_line "${item}" "${pkgs}" || fail "${id}: omits non-android package ${item}"
           done
           grep -q '^google-chrome (' <<<"${repos}" || fail "${id}: omits google-chrome repo"
@@ -483,6 +485,34 @@ test_lutris_retirement() (
   fi
   grep -Fq 'package lutris: installed (Lutris is retired)' <<<"$(declare -f check_state)" \
     || fail '--check does not report an installed Lutris'
+)
+
+# Node.js and npm are retired: installed packages are purged with --auto-remove
+# once (removing pulled-in dependencies too) and reported as drift by --check.
+test_nodejs_retirement() (
+  load_helpers
+  local db=${TEST_ROOT}/dpkg-nodejs log=${TEST_ROOT}/nodejs-calls
+  printf 'npm install\nnodejs install\n' >"${db}"
+  : >"${log}"
+  fake_dpkg "${db}"
+  sudo() {
+    printf '%s\n' "$*" >>"${log}"
+    [[ " $* " == *' purge --auto-remove npm nodejs '* ]] && : >"${db}"
+    return 0
+  }
+  purge_nodejs_debian >/dev/null
+  grep -Eq '^env DEBIAN_FRONTEND=noninteractive .*apt-get -y .*--force-confold purge --auto-remove npm nodejs$' "${log}" \
+    || fail "unexpected Node.js/npm purge: $(cat "${log}")"
+  : >"${log}"
+  purge_nodejs_debian >/dev/null
+  [[ ! -s ${log} ]] || fail 'Node.js/npm purge ran again with Node.js/npm absent'
+  printf 'nodejs install\n' >"${db}"
+  sudo() { :; }
+  if (purge_nodejs_debian) >/dev/null 2>&1; then
+    fail 'a purge that left nodejs installed did not fail'
+  fi
+  grep -Fq "package \${pkg}: installed (Node.js/npm is retired)" <<<"$(declare -f check_state)" \
+    || fail '--check does not report installed Node.js/npm packages'
 )
 
 # Debian's rustup Conflicts with the distro toolchain: one transaction swaps
@@ -937,10 +967,11 @@ test_bashrc_env() (
   grep -Fq "ssh -Y" <<<"${out}" || fail "bashrc omitted ssh -Y with DISPLAY: ${out}"
   out=$(env -i PATH=/usr/bin:/bin HOME="${home}" bash --noprofile --norc -c '
     . "'"${REPO_ROOT}/files/etc/profile.d/90-android-guest-caches.sh"'"
-    printf "PY=%s\nCC=%s\n" "${PYTHONPYCACHEPREFIX}" "${CCACHE_DIR}"
+    printf "PY=%s\nCC=%s\nNPM=%s\n" "${PYTHONPYCACHEPREFIX}" "${CCACHE_DIR}" "${NPM_CONFIG_CACHE:-}"
   ')
   grep -Fxq "PY=${home}/.cache/pycache" <<<"${out}" || fail "android cache profile PY: ${out}"
   grep -Fxq "CC=${home}/.cache/ccache" <<<"${out}" || fail "android cache profile CC: ${out}"
+  grep -Fxq "NPM=" <<<"${out}" || fail "android cache profile still exports NPM_CONFIG_CACHE: ${out}"
 )
 
 # The Wazuh agent is held: --check reports an unheld agent as drift.
@@ -1570,6 +1601,8 @@ test_release_gate
 printf 'PASS Debian 13+ release gate (bookworm, testing, other distributions refused)\n'
 test_lutris_retirement
 printf 'PASS Lutris purge\n'
+test_nodejs_retirement
+printf 'PASS Node.js/npm purge with unused dependencies\n'
 test_distro_rust_replacement
 printf 'PASS distro Rust swapped for rustup in one transaction\n'
 test_apt_sources
