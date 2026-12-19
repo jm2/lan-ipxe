@@ -634,7 +634,7 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   panel launchers as a fenced block in `~/.config/weston.ini` (preserving Googlebook's
   stock `[libinput]`, `[core]` and `[shell]` settings). Re-running in a guest that
   previously ran under bare-metal detection automatically repairs it (and resumes cleanly
-  if interrupted): restores standard Debian sources, disables bare-metal services while
+  if interrupted): updates any legacy bare-metal `debian.sources`, disables bare-metal services while
   keeping `ssh.service`, resets `default.target` to `multi-user.target`, purges
   bare-metal packages (including `pipewire-audio`/`xdg-terminal-exec`, restoring stock
   `pulseaudio` without pulling in `gnome-terminal`), and retires host-duplicated desktop
@@ -650,11 +650,11 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   keyring is reused offline under `--no-upgrade` and kept with a warning on a transient
   key-download failure). Another sources file for one
   of those repositories is removed (apt refuses one repository with two keys), and a file
-  that mixes one with other entries stops the run for a hand edit. On bare metal Debian's
-  own sources become `debian.sources` on the RCAC mirror (updates, backports, every
-  component, plus `security.debian.org`), and the matching lines in `sources.list` are
-  commented out; guests keep the sources their image ships (ChromeOS rewrites `cros.list`
-  itself). apt runs noninteractively with download retries and keeps locally changed
+  that mixes one with other entries stops the run for a hand edit. Across bare metal,
+  ordinary VMs and guests, Debian's own sources become `debian.sources` on Purdue's
+  RCAC/PLUG mirror (updates, backports, every component, plus `security.debian.org`),
+  and matching Debian entries (including cloud `mirror+file:` mirrorlists) in
+  `sources.list` are commented out while ChromeOS's `cros.list` is left untouched. apt runs noninteractively with download retries and keeps locally changed
   conffiles; inside VMs and guests it also passes ephemeral `dpkg --force-unsafe-io`
   (flushed with `sync` afterward) and defers synchronous `man-db` dpkg triggers to
   `man-db.timer`. When packages from `<codename>-backports` are already installed (such as

@@ -240,7 +240,8 @@ test_profile_selection() {
               53-workstation-auto-reboot clamav; do
             ! grep -Fq -- "${item}" <<<"${files}" || fail "${id}: a guest manages ${item}"
           done
-          [[ ${out} == *'left as the guest image ships them'* ]] || fail "${id}: a guest touches Debian's sources"
+          [[ ${out} == *'debian.sources rendered for trixie'* ]] || fail "${id}: omits debian.sources"
+          [[ ${out} == *"ChromeOS's cros.list is never touched"* ]] || fail "${id}: guest omits cros.list safeguard"
           [[ ${out} != *workstation-lan* ]] || fail "${id}: a guest plans firewalld"
           if [[ ${guest} == crostini ]]; then
             [[ ${out} == *'no automatic reboot in a guest'* ]] || fail "${id}: crostini reboots itself"
@@ -576,8 +577,9 @@ test_apt_sources() (
     grep -Fxq 'Architectures: amd64 arm64' "${file}" \
       || fail "${file##*/}: must name amd64 arm64 (no i386 index once Steam adds i386)"
   done
-  # Bare metal's Debian sources.
+  # Shared Debian sources (bare metal, VMs, and guests).
   out=$(render_debian_sources trixie)
+  grep -Fxq 'URIs: https://plug-mirror.rcac.purdue.edu/debian/' <<<"${out}" || fail 'debian.sources PLUG URI'
   grep -Fxq 'Suites: trixie trixie-updates trixie-backports' <<<"${out}" || fail 'debian.sources suites'
   grep -Fxq 'Suites: trixie-security' <<<"${out}" || fail 'debian.sources security suite'
   grep -Fxq 'Components: main contrib non-free non-free-firmware' <<<"${out}" || fail 'debian.sources components'
@@ -587,13 +589,18 @@ deb cdrom:[Debian GNU/Linux 13.2.0 _Trixie_ - Official amd64 NETINST]/ trixie ma
 deb http://deb.debian.org/debian/ trixie main non-free-firmware
 deb-src http://deb.debian.org/debian/ trixie main
 deb [arch=amd64] http://security.debian.org/debian-security trixie-security main
+deb mirror+file:///etc/apt/mirrors/debian.list trixie main
+deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] mirror+file:///etc/apt/mirrors/debian-security.list trixie-security main
+deb https://storage.googleapis.com/cros-packages/147 trixie main
 deb https://download.docker.com/linux/debian trixie stable
 LIST
   debian_list_active "${root}/sources.list" || fail 'active Debian entries not found'
   render_debian_list "${root}/sources.list" >"${root}/sources.list.new"
   ! debian_list_active "${root}/sources.list.new" || fail 'Debian entries left active'
-  [[ $(grep -c '^# disabled by setup-debian-workstation.sh' "${root}/sources.list.new") == 4 ]] \
+  [[ $(grep -c '^# disabled by setup-debian-workstation.sh' "${root}/sources.list.new") == 6 ]] \
     || fail "wrong entries disabled: $(cat "${root}/sources.list.new")"
+  grep -Fxq 'deb https://storage.googleapis.com/cros-packages/147 trixie main' "${root}/sources.list.new" \
+    || fail 'ChromeOS cros-packages entry was disabled'
   grep -Fxq 'deb https://download.docker.com/linux/debian trixie stable' "${root}/sources.list.new" \
     || fail 'a third-party entry was disabled'
 )
@@ -711,10 +718,10 @@ test_check_guest_scope() (
   HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 PROFILE=core
   select_profile
   out=$(check_state) && fail 'a bare system reported converged'
-  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB' weston.ini 90-android-guest-caches.sh 91-android-guest-display.sh 90-android-guest-display; do
+  for item in clamav firewalld workstation-lan audit AIDE gdm.service dconf 'Realtek USB' weston.ini 90-android-guest-caches.sh 91-android-guest-display.sh 90-android-guest-display; do
     ! grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check reports ${item}"
   done
-  for item in 'package google-chrome-stable' 'tool antigravity' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
+  for item in 'file /etc/apt/sources.list.d/debian.sources' 'package google-chrome-stable' 'tool antigravity' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
       'unit apt-daily-upgrade.timer' 'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
     grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check omits ${item}"
   done
@@ -722,12 +729,12 @@ test_check_guest_scope() (
   ENVIRONMENT=android IS_GUEST=1 IS_ANDROID=1
   select_profile
   out=$(check_state) && fail 'a bare android guest reported converged'
-  for item in clamav firewalld workstation-lan audit AIDE debian.sources gdm.service dconf 'Realtek USB' \
+  for item in clamav firewalld workstation-lan audit AIDE gdm.service dconf 'Realtek USB' \
       'package google-chrome-stable' 'package chromium' 'tool antigravity' 'unit apt-daily-upgrade.timer' \
       '52-workstation-unattended-upgrades' '/etc/default/google-chrome'; do
     ! grep -Fq -- "${item}" <<<"${out}" || fail "an android check reports ${item}"
   done
-  for item in 'tool agy' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
+  for item in 'file /etc/apt/sources.list.d/debian.sources' 'tool agy' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
       'file /etc/profile.d/90-android-guest-caches.sh' \
       'file /etc/profile.d/91-android-guest-display.sh' \
       'file /etc/systemd/user-environment-generators/90-android-guest-display' \
@@ -821,8 +828,9 @@ test_guest_metal_repair() (
     "${root}/opt/Antigravity"
   # Clean root: no markers.
   [[ -z $(guest_metal_markers "${root}") ]] || fail 'clean guest root reported metal markers'
-  # Populate representative metal leftovers.
-  render_debian_sources trixie >"${root}/etc/apt/sources.list.d/debian.sources"
+  # Populate representative metal leftovers (including legacy bare-metal debian.sources).
+  printf '# Installed by setup-debian-workstation.sh (bare metal and ordinary VMs; a\n' \
+    >"${root}/etc/apt/sources.list.d/debian.sources"
   : >"${root}/etc/apt/apt.conf.d/53-workstation-auto-reboot"
   : >"${root}/etc/systemd/system/clamav-clamonacc.service.d/50-debian-workstation.conf"
   cp -- "${FILES}/etc/systemd/zram-generator.conf" "${root}/etc/systemd/zram-generator.conf"
@@ -837,12 +845,12 @@ test_guest_metal_repair() (
       "${root}/usr/lib/firmware/rtl_nic/rtl8157-1.fw"; do
     grep -Fxq -- "${item}" <<<"${out}" || fail "guest_metal_markers missed ${item}"
   done
-  # Restored guest debian.sources points at deb.debian.org and is not a marker.
-  render_guest_debian_sources trixie >"${root}/etc/apt/sources.list.d/debian.sources"
-  grep -Fxq 'URIs: https://deb.debian.org/debian' "${root}/etc/apt/sources.list.d/debian.sources" \
-    || fail 'restored guest debian.sources URI wrong'
+  # Shared PLUG debian.sources is used on guests too and is not a metal marker.
+  render_debian_sources trixie >"${root}/etc/apt/sources.list.d/debian.sources"
+  grep -Fxq 'URIs: https://plug-mirror.rcac.purdue.edu/debian/' "${root}/etc/apt/sources.list.d/debian.sources" \
+    || fail 'shared debian.sources URI wrong'
   ! grep -Fq 'debian.sources' <<<"$(guest_metal_markers "${root}")" \
-    || fail 'restored guest debian.sources still flagged as metal marker'
+    || fail 'shared PLUG debian.sources flagged as metal marker'
   # Stock VM packages and ssh.service must never appear in repair purge/disable lists.
   for item in apparmor initramfs-tools openssh-server systemd-zram-generator unattended-upgrades; do
     [[ " ${METAL_REPAIR_PURGE_PKGS[*]} " != *" ${item} "* ]] \
@@ -865,8 +873,11 @@ test_guest_metal_repair() (
     [[ " ${METAL_REPAIR_PURGE_PKGS[*]} " == *" ${item} "* ]] \
       || fail "METAL_REPAIR_PURGE_PKGS omits ${item}"
   done
-  # Resumable repair: detects leftover metal packages after debian.sources was
-  # already restored (or when 2+ sentinel metal packages are co-installed).
+  # Resumable repair: detects leftover metal packages after an older repair
+  # wrote a '# Restored by setup-debian-workstation.sh' debian.sources (or
+  # when 2+ sentinel metal packages are co-installed).
+  printf '# Restored by setup-debian-workstation.sh (guest repair)\n' \
+    >"${root}/etc/apt/sources.list.d/debian.sources"
   dpkg-query() { [[ ${*: -1} == gdm3 ]] && printf 'ii \n'; }
   guest_metal_packages_present "${root}" || fail 'leftover gdm3 after restored debian.sources not detected'
   rm -f "${root}/etc/apt/sources.list.d/debian.sources"

@@ -52,10 +52,10 @@
 #         Plex. A vendor's own sources file for one of them is removed (apt
 #         rejects one repository with two keys), and the VS Code and Chrome
 #         packages are told not to write theirs back.
-#      M  Debian's own sources rendered as debian.sources (the RCAC mirror,
+#      G  Debian's own sources rendered as debian.sources (the RCAC mirror,
 #         updates, backports, every component, Debian's security archive);
 #         the matching one-line entries in /etc/apt/sources.list are
-#         commented out. Guests keep the sources their image ships.
+#         commented out (ChromeOS's cros.list is never touched).
 #   2. G  CA-bundle symlinks at the Fedora-style paths some tools hard-code
 #   3. G  apt full-upgrade (unless --no-upgrade) and the package set; retired
 #         Lutris and Node.js/npm (with unused deps) are purged first, and
@@ -129,8 +129,8 @@ APT_SOURCES_DIR=/etc/apt/sources.list.d
 # The repositories above as other files may name them (vendor packages and
 # setup instructions write their own sources files, with other keys).
 MANAGED_APT_URI_RE='^https?://(packages\.microsoft\.com/(repos/(code|vscode)|debian/13/prod)|dl\.google\.com/linux/chrome(-stable)?/deb|repo\.charm\.sh/apt|deb\.sagernet\.org|cli\.github\.com/packages|packages\.wazuh\.com/4\.x/apt|repo\.plex\.tv/deb|downloads\.plex\.tv/repo/deb)/?$'
-# Bare metal: Debian from the RCAC mirror (as Fedora's 80-rcac-mirror), the
-# security archive from Debian itself.
+# Debian from the RCAC/PLUG mirror (as Fedora's 80-rcac-mirror), the security
+# archive from Debian itself.
 DEBIAN_MIRROR=https://plug-mirror.rcac.purdue.edu/debian/
 DEBIAN_SECURITY_MIRROR=https://security.debian.org/debian-security/
 DEBIAN_SOURCES=${APT_SOURCES_DIR}/debian.sources
@@ -1397,14 +1397,15 @@ retire_duplicate_apt_sources() {
   done < <(apt_source_duplicates)
 }
 
-# render_debian_sources <codename>: bare metal's debian.sources.
+# render_debian_sources <codename>: deb822 debian.sources for all environments
+# (bare metal, ordinary VMs, and Google guests; ChromeOS's cros.list is never
+# touched).
 render_debian_sources() {
   cat <<SOURCES
-# Installed by setup-debian-workstation.sh (bare metal and ordinary VMs; a
-# Google guest keeps its own sources): Debian ${1} from the RCAC mirror at
+# Installed by setup-debian-workstation.sh: Debian ${1} from the RCAC mirror at
 # Purdue with updates, backports and every component (non-free-firmware
-# carries the SOF audio firmware; backports carries cockpit-files), and the
-# security archive from Debian itself.
+# carries the SOF audio firmware; backports carries cockpit-files and guest
+# Mesa updates), and the security archive from Debian itself.
 Types: deb
 URIs: ${DEBIAN_MIRROR}
 Suites: ${1} ${1}-updates ${1}-backports
@@ -1420,10 +1421,11 @@ SOURCES
 }
 
 # DEBIAN_LIST_ENTRY_RE: an active one-line entry for a Debian archive: the
-# installer's cdrom:, or any mirror's /debian or /debian-security path with
-# only Debian's components (Docker's repository also ends in /debian, with
-# component "stable").
-DEBIAN_LIST_ENTRY_RE='^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?(cdrom:|(https?|ftp)://[^[:space:]]*/debian(-security)?/?[[:space:]]+[^[:space:]]+([[:space:]]+(main|contrib|non-free|non-free-firmware))+[[:space:]]*(#.*)?$)'
+# installer's cdrom:, a mirror's /debian or /debian-security path, or a cloud
+# image's mirror+file: debian/debian-security mirrorlist, with only Debian's
+# components (Docker's repository also ends in /debian, with component
+# "stable").
+DEBIAN_LIST_ENTRY_RE='^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?(cdrom:|((https?|ftp)://[^[:space:]]*/debian(-security)?/?|mirror(\+file)?:/+[^[:space:]]*/debian(-security)?(\.list)?)[[:space:]]+[^[:space:]]+([[:space:]]+(main|contrib|non-free|non-free-firmware))+[[:space:]]*(#.*)?$)'
 
 # render_debian_list <file>: the file with its Debian archive entries
 # commented out (debian.sources replaces them); other lines are kept.
@@ -1988,26 +1990,6 @@ ANDROID_REPAIR_PURGE_PKGS=(
 GUEST_METAL_REPAIRED=0
 GUEST_AUTOREMOVE_NEEDED=0
 
-# render_guest_debian_sources <codename>: stock Debian deb822 sources restored
-# if an earlier mis-detected metal run overwrote the guest's debian.sources.
-render_guest_debian_sources() {
-  cat <<SOURCES
-# Restored by setup-debian-workstation.sh (guest repair from an earlier
-# bare-metal run): standard Debian ${1} archives.
-Types: deb
-URIs: https://deb.debian.org/debian
-Suites: ${1} ${1}-updates
-Components: main non-free-firmware
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-
-Types: deb
-URIs: https://deb.debian.org/debian-security
-Suites: ${1}-security
-Components: main non-free-firmware
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-SOURCES
-}
-
 # guest_file_exists <path>: true if <path> exists (using cached sudo for
 # root-only directories like /etc/firewalld or /etc/audit).
 guest_file_exists() {
@@ -2028,6 +2010,7 @@ guest_file_exists() {
 # shellcheck disable=SC2120
 guest_metal_markers() {
   local root=${1:-} f entry src dst name sha
+  # Legacy bare-metal header from earlier versions before guests also used PLUG.
   if [[ -r ${root}${DEBIAN_SOURCES} ]] \
       && head -n 1 "${root}${DEBIAN_SOURCES}" 2>/dev/null \
          | grep -Fq '# Installed by setup-debian-workstation.sh (bare metal'; then
@@ -2102,10 +2085,11 @@ guest_metal_packages_present() {
 }
 
 # repair_guest_from_metal: undoes a prior mis-detected bare-metal run inside a
-# guest (restores stock debian.sources, disables bare-metal services without
-# touching ssh.service, resets default.target to multi-user.target, removes
-# bare-metal files/firmware, and purges METAL_REPAIR_PURGE_PKGS while restoring
-# stock pulseaudio when displaced by pipewire-pulse).
+# guest (updates any legacy bare-metal debian.sources header, disables
+# bare-metal services without touching ssh.service, resets default.target to
+# multi-user.target, removes bare-metal files/firmware, and purges
+# METAL_REPAIR_PURGE_PKGS while restoring stock pulseaudio when displaced by
+# pipewire-pulse).
 repair_guest_from_metal() {
   local markers=() unit f entry src dst name sha pkg purge_args=() install_args=()
   local need_repair=0 systemd_changed=0 dconf_removed=0
@@ -2133,9 +2117,9 @@ repair_guest_from_metal() {
   if [[ -r ${DEBIAN_SOURCES} ]] \
       && head -n 1 "${DEBIAN_SOURCES}" 2>/dev/null \
          | grep -Fq '# Installed by setup-debian-workstation.sh (bare metal'; then
-    render_guest_debian_sources "${CODENAME}" >"${WORK_DIR}/debian.sources"
+    render_debian_sources "${CODENAME}" >"${WORK_DIR}/debian.sources"
     put_file -s "${WORK_DIR}/debian.sources" "${DEBIAN_SOURCES}"
-    note "${DEBIAN_SOURCES}: restored standard Debian ${CODENAME} sources"
+    note "${DEBIAN_SOURCES}: updated legacy bare-metal header to shared Debian ${CODENAME} sources"
   fi
   for unit in "${METAL_REPAIR_SERVICES[@]}"; do
     if systemctl is-enabled --quiet "${unit}" 2>/dev/null \
@@ -3860,9 +3844,8 @@ print_plan() {
     "$( (( NO_UPGRADE )) && echo 'skipped (--no-upgrade)' || echo 'apt-get full-upgrade + flatpak update')"
   if (( IS_GUEST )); then
     printf 'GUEST: the host owns the kernel, firmware, display, audio, network, firewall, boot\n'
-    printf '       and host taskbar/Shelf pinning; skipped here: Debian sources, GNOME/GDM,\n'
-    printf '       services, zram, firmware, ClamAV, firewalld, auditd, AIDE, Cockpit and\n'
-    printf '       automatic reboots\n'
+    printf '       and host taskbar/Shelf pinning; skipped here: GNOME/GDM, services, zram,\n'
+    printf '       firmware, ClamAV, firewalld, auditd, AIDE, Cockpit and automatic reboots\n'
     if (( IS_ANDROID )); then
       printf '       Android/Googlebook tailoring: host-native Antigravity Desktop, Chrome and\n'
       printf '       Chromium, USB/L2 tools, heavy media/cross-compile/high-fan-out packages\n'
@@ -3877,12 +3860,9 @@ print_plan() {
   for repo in "${SELECTED_REPOS[@]}"; do
     printf '  %s (%s)\n' "${repo}" "$(apt_repo_field "${repo}" 4)"
   done
-  if (( IS_GUEST )); then
-    printf "PLAN: Debian sources: left as the guest image ships them (ChromeOS's cros.list is never touched)\n"
-  else
-    printf 'PLAN: %s rendered for %s (%s; security from %s); Debian entries in %s commented out\n' \
-      "${DEBIAN_SOURCES}" "${CODENAME}" "${DEBIAN_MIRROR}" "${DEBIAN_SECURITY_MIRROR}" "${DEBIAN_LIST}"
-  fi
+  printf 'PLAN: %s rendered for %s (%s; security from %s); Debian entries in %s commented out%s\n' \
+    "${DEBIAN_SOURCES}" "${CODENAME}" "${DEBIAN_MIRROR}" "${DEBIAN_SECURITY_MIRROR}" "${DEBIAN_LIST}" \
+    "$( (( IS_GUEST )) && echo " (ChromeOS's cros.list is never touched)" || true )"
   if [[ ${PROFILE} == full ]] && (( IS_AMD64 )); then
     printf 'PLAN: dpkg --add-architecture i386 (Steam and its 32-bit libraries)\n'
   fi
@@ -3924,9 +3904,10 @@ print_plan() {
       "$( (( IS_GUEST )) && echo '; no automatic reboot in a guest' || echo ', rebooting when one needs it')"
   fi
   if (( IS_GUEST )); then
-    printf 'PLAN: guest repair: if a prior run applied bare-metal defaults here, restore standard Debian sources,\n'
-    printf '      disable bare-metal services (keeping ssh.service), reset default.target to multi-user.target,\n'
-    printf '      purge bare-metal packages (restoring stock pulseaudio when displaced) and clean retired guest extras\n'
+    printf 'PLAN: guest repair: if a prior run applied bare-metal defaults here, update legacy bare-metal\n'
+    printf '      debian.sources, disable bare-metal services (keeping ssh.service), reset default.target to\n'
+    printf '      multi-user.target, purge bare-metal packages (restoring stock pulseaudio when displaced)\n'
+    printf '      and clean retired guest extras\n'
   fi
   if (( ! IS_GUEST )); then
     printf 'PLAN: enable %d services:\n' "${#SELECTED_SERVICES[@]}"
@@ -4100,15 +4081,13 @@ check_state() {
       check_report DRIFT "key ${dst}: missing or not the pinned key(s)"
     fi
   done
-  if (( ! IS_GUEST )); then
-    if cmp -s <(render_debian_sources "${CODENAME}") "${DEBIAN_SOURCES}"; then
-      check_report CURRENT "file ${DEBIAN_SOURCES} (rendered)"
-    else
-      check_report DRIFT "file ${DEBIAN_SOURCES} (rendered)"
-    fi
-    if debian_list_active "${DEBIAN_LIST}"; then
-      check_report DRIFT "file ${DEBIAN_LIST}: active Debian entries (replaced by ${DEBIAN_SOURCES})"
-    fi
+  if cmp -s <(render_debian_sources "${CODENAME}") "${DEBIAN_SOURCES}"; then
+    check_report CURRENT "file ${DEBIAN_SOURCES} (rendered)"
+  else
+    check_report DRIFT "file ${DEBIAN_SOURCES} (rendered)"
+  fi
+  if debian_list_active "${DEBIAN_LIST}"; then
+    check_report DRIFT "file ${DEBIAN_LIST}: active Debian entries (replaced by ${DEBIAN_SOURCES})"
   fi
   if [[ ${PROFILE} == full ]] && (( IS_AMD64 )); then
     if grep -Fxq i386 <<<"$(dpkg --print-foreign-architectures 2>/dev/null)"; then
@@ -4346,16 +4325,12 @@ fi
 #--- 1. Repositories --------------------------------------------------------
 log "Repositories"
 retire_duplicate_apt_sources
-if (( IS_GUEST )); then
-  note "Debian sources: kept as the ${ENVIRONMENT} image ships them"
-else
-  render_debian_sources "${CODENAME}" >"${WORK_DIR}/debian.sources"
-  put_file -s "${WORK_DIR}/debian.sources" "${DEBIAN_SOURCES}"
-  if debian_list_active "${DEBIAN_LIST}"; then
-    render_debian_list "${DEBIAN_LIST}" >"${WORK_DIR}/sources.list"
-    put_file -s "${WORK_DIR}/sources.list" "${DEBIAN_LIST}"
-    note "${DEBIAN_LIST}: Debian entries commented out (${DEBIAN_SOURCES} replaces them)"
-  fi
+render_debian_sources "${CODENAME}" >"${WORK_DIR}/debian.sources"
+put_file -s "${WORK_DIR}/debian.sources" "${DEBIAN_SOURCES}"
+if debian_list_active "${DEBIAN_LIST}"; then
+  render_debian_list "${DEBIAN_LIST}" >"${WORK_DIR}/sources.list"
+  put_file -s "${WORK_DIR}/sources.list" "${DEBIAN_LIST}"
+  note "${DEBIAN_LIST}: Debian entries commented out (${DEBIAN_SOURCES} replaces them)"
 fi
 sudo install -d -m 0755 "${APT_KEYRING_DIR}"
 for repo in "${SELECTED_REPOS[@]}"; do
