@@ -622,8 +622,8 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   the locale and prompt, and the held Wazuh agent. ChromeOS guests also keep Chrome,
   Chromium, Antigravity Desktop and unattended-upgrades (without automatic reboots);
   Android/Googlebook guests skip host-native duplicates (Antigravity Desktop, Chrome,
-  Chromium — keeping `agy` CLI), USB/L2 tools (`adb`, `fastboot`, `arp-scan`, `ndisc6`,
-  `qdl`), heavy media, cross-compile and high-fan-out packages (`fonts-noto-cjk`,
+  Chromium — keeping `agy` CLI), USB/L2 tools (`arp-scan`, `ndisc6`, `qdl`, plus distro
+  `adb`/`fastboot` on arm64), heavy media, cross-compile and high-fan-out packages (`fonts-noto-cjk`,
   `libboost-all-dev`, `maven`) and background unattended-upgrades, point
   high-churn tool caches at local `ext4` (`/etc/profile.d/90-android-guest-caches.sh`,
   away from the `virtiofs` `/mnt/shared` mount), expose Weston/Sommelier display sockets
@@ -632,7 +632,11 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   `/etc/systemd/user-environment-generators/90-android-guest-display`, staying out of
   the way when `venus_enabled` or `gfxstream_enabled` is active), and merge 24×24 Weston
   panel launchers as a fenced block in `~/.config/weston.ini` (preserving Googlebook's
-  stock `[libinput]`, `[core]` and `[shell]` settings). Re-running in a guest that
+  stock `[libinput]`, `[core]` and `[shell]` settings), and on `linux_vm_manager` guests
+  disable `cloud-init`/`netplan` DHCP on `en*` (`/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg`,
+  `/etc/systemd/network/05-unmanaged-en.network`), turn off the 3-minute `systemd-networkd`
+  and `systemd-resolved` sleep watchdogs, and configure `FallbackDNS` so host sleep cannot
+  wipe static IPv4, DNS or forwarded SSH. Re-running in a guest that
   previously ran under bare-metal detection automatically repairs it (and resumes cleanly
   if interrupted): updates any legacy bare-metal `debian.sources`, disables bare-metal services while
   keeping `ssh.service`, resets `default.target` to `multi-user.target`, purges
@@ -668,7 +672,12 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   publishes for the asset and skipped when the installed version is current. Transom
   installs from its release's Flatpak bundle, because its `.deb` needs newer FreeRDP and
   FFmpeg than Debian 13 has. uv, which Debian doesn't package, comes from Astral's
-  checksummed release into `~/.local/bin`. Antigravity, Codex, Claude Code and Zed
+  checksummed release into `~/.local/bin`. On `amd64` (bare metal and guests alike),
+  Google's official stable Android SDK Platform-Tools (`adb` and `fastboot`, verified
+  against `repository2-3.xml`) install into `~/.local/share/android-platform-tools`
+  (linked into `~/.local/bin`) while Debian's older `adb`/`fastboot` packages are purged
+  (bare metal keeps `android-udev-rules`, and `arm64` bare metal/ChromeOS keeps Debian's
+  packages since Google publishes no Linux arm64 archive). Antigravity, Codex, Claude Code and Zed
   install exactly as on Fedora (the installers are shared code, and a test keeps the
   copies identical), and OpenCode and goose are purged the same way. Debian's `rustup`
   replaces an installed `rustc`/`cargo` toolchain in one transaction. Lutris and

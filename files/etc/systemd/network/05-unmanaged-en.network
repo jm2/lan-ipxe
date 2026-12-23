@@ -1,0 +1,6 @@
+# linux_vm_manager owns enp0s14 via rtnetlink; keep systemd-networkd off it.
+[Match]
+Name=en*
+
+[Link]
+Unmanaged=yes

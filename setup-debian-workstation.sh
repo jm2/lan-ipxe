@@ -16,8 +16,12 @@
 # Googlebook guest is trimmed further for its ~4 GiB RAM VM and Android host:
 # host-duplicated desktop apps (Antigravity Desktop, Chrome, Chromium), USB/L2
 # tools and background unattended-upgrades are skipped (agy CLI stays), tool
-# caches are pointed at local ext4 ($HOME/.cache) away from virtiofs, and
-# Weston panel launchers are rendered into ~/.config/weston.ini. Debian 12
+# caches are pointed at local ext4 ($HOME/.cache) away from virtiofs,
+# Weston panel launchers are rendered into ~/.config/weston.ini, and on
+# linux_vm_manager guests cloud-init/netplan DHCP and 3-minute networkd/
+# resolved sleep watchdogs are neutralized so host sleep cannot wipe IPv4,
+# DNS or forwarded SSH. On amd64 everywhere, Google's official stable Android
+# SDK Platform-Tools (adb/fastboot) replace Debian's distro packages. Debian 12
 # (bookworm) is refused with a pointer to a Debian 13 guest.
 #
 # Run as your normal user - NOT root - from any directory: the config payloads
@@ -67,9 +71,10 @@
 #         Navidrome release .deb, and OwnTone built into a .deb from its
 #         checksummed release tarball with files/deb/owntone
 #   4. G  Antigravity desktop 2.0+, Antigravity CLI, Claude Code, Codex CLI,
-#         Zed and uv from their native vendor artifacts/installers
-#         (checksummed from live upstream release metadata where upstream
-#         publishes digests); OpenCode and goose are purged
+#         Zed, uv and (on amd64) Google's official Android SDK Platform-Tools
+#         from their native vendor artifacts/installers (checksummed from live
+#         upstream release metadata where upstream publishes digests);
+#         OpenCode, goose and (on amd64) distro adb/fastboot are purged
 #   5. G  Rust via rustup only: a per-user stable toolchain with rustfmt,
 #         clippy and rust-analyzer
 #   6. G  a checksum-pinned Ookla speedtest CLI into ~/.local/bin
@@ -190,6 +195,16 @@ ZED_URL=
 ZED_ARCHIVE_SHA256=
 ZED_RELEASE_API=https://api.github.com/repos/zed-industries/zed/releases/latest
 UV_RELEASE_API=https://api.github.com/repos/astral-sh/uv/releases/latest
+# Official Google Android SDK Platform-Tools (x86_64 Linux only): replaces
+# Debian 13's older 34.0.5 adb/fastboot packages on every amd64 machine.
+DISTRO_ANDROID_TOOLS_PKGS=(adb fastboot)
+ANDROID_PLATFORM_TOOLS_REPO_URL=https://dl.google.com/android/repository/repository2-3.xml
+ANDROID_PLATFORM_TOOLS_BASE_URL=https://dl.google.com/android/repository
+ANDROID_PLATFORM_TOOLS_CMDS=(adb fastboot)
+ANDROID_PLATFORM_TOOLS_VERSION=
+ANDROID_PLATFORM_TOOLS_URL=
+ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE=
+ANDROID_PLATFORM_TOOLS_CHECKSUM=
 NAVIDROME_RELEASE_API=https://api.github.com/repos/navidrome/navidrome/releases/latest
 OWNTONE_RELEASE_API=https://api.github.com/repos/owntone/owntone-server/releases/latest
 OWNTONE_DEB_TEMPLATE=${FILES}/deb/owntone
@@ -405,10 +420,8 @@ PKGS=(
 # and maven pull in large dependency trees in Debian), and background
 # unattended-upgrades in a low-RAM VM.
 PKGS_NON_ANDROID=(
-  adb
   arp-scan
   chromium
-  fastboot
   fonts-noto-cjk
   g++-mingw-w64-x86-64
   google-chrome-stable
@@ -422,11 +435,18 @@ PKGS_NON_ANDROID=(
   unattended-upgrades
   vlc
 )
+# arm64 bare metal and ChromeOS: Google publishes no Linux arm64 archive for
+# Android SDK Platform-Tools, so arm64 keeps Debian's distro packages.
+PKGS_NON_ANDROID_ARM64=(
+  adb
+  fastboot
+)
 
 # Bare metal and ordinary VMs only: the desktop, hardware, network and
 # security packages a Google guest's host provides (or forbids).
 PKGS_METAL=(
   aide
+  android-udev-rules
   apparmor
   auditd
   bluez
@@ -1546,6 +1566,249 @@ install_uv() {
   note "uv ${RESOLVED_VERSION}: installed from the verified release archive"
 }
 
+# purge_distro_android_tools_debian: removes Debian's distro adb/fastboot
+# packages on amd64 so they never shadow Google's official platform-tools.
+purge_distro_android_tools_debian() {
+  local pkg installed=()
+  for pkg in "${DISTRO_ANDROID_TOOLS_PKGS[@]}"; do
+    if deb_installed "${pkg}"; then
+      installed+=("${pkg}")
+    fi
+  done
+  if (( ! ${#installed[@]} )); then
+    note "distro Android platform-tools (${DISTRO_ANDROID_TOOLS_PKGS[*]}): absent"
+    return 0
+  fi
+  if [[ -x /usr/bin/adb ]]; then
+    /usr/bin/adb kill-server >/dev/null 2>&1 || true
+  fi
+  apt_get purge --auto-remove "${installed[@]}" \
+    || die "could not purge distro Android platform-tools package(s): ${installed[*]}"
+  for pkg in "${installed[@]}"; do
+    ! deb_installed "${pkg}" || die "${pkg} is still installed"
+  done
+  note "distro Android platform-tools: purged ${installed[*]} (replaced by Google's official platform-tools)"
+}
+
+# android_platform_tools_installed [install_dir] [bin_dir]: true when our
+# managed Google platform-tools bundle and ~/.local/bin symlinks are in place.
+# shellcheck disable=SC2120
+android_platform_tools_installed() {
+  local install_dir=${1:-${HOME}/.local/share/android-platform-tools}
+  local bin_dir=${2:-${HOME}/.local/bin}
+  local cmd
+  [[ -f ${install_dir}/.lan-ipxe-release ]] \
+    && grep -Fxq 'managed-by=lan-ipxe/setup-debian-workstation.sh' "${install_dir}/.lan-ipxe-release" \
+    || return 1
+  for cmd in "${ANDROID_PLATFORM_TOOLS_CMDS[@]}"; do
+    [[ -x ${install_dir}/${cmd} && -L ${bin_dir}/${cmd} \
+       && $(readlink -f -- "${bin_dir}/${cmd}") == "$(readlink -f -- "${install_dir}/${cmd}")" ]] \
+      || return 1
+  done
+}
+
+# resolve_android_platform_tools_release: resolves the latest stable Linux
+# x86_64 Android SDK Platform-Tools zip and published checksum from Google's
+# official SDK repository XML.
+resolve_android_platform_tools_release() {
+  local xml parsed filename=''
+  xml=$(fetch_release_document "${ANDROID_PLATFORM_TOOLS_REPO_URL}") \
+    || die "could not fetch Android SDK repository metadata from ${ANDROID_PLATFORM_TOOLS_REPO_URL}"
+  parsed=$(python3 -c '
+import re, sys, xml.etree.ElementTree as ET
+root = ET.fromstring(sys.stdin.read())
+stable_ids = {
+    el.attrib["id"]
+    for el in root.iter()
+    if el.tag.endswith("channel") and (el.text or "").strip() == "stable" and "id" in el.attrib
+}
+if not stable_ids:
+    sys.exit("stable channel not found")
+best = None
+for pkg in root.iter():
+    if not (pkg.tag.endswith("remotePackage") and pkg.attrib.get("path") == "platform-tools"):
+        continue
+    ch_ref = next((c.attrib.get("ref") for c in pkg if c.tag.endswith("channelRef")), None)
+    if ch_ref not in stable_ids:
+        continue
+    rev = next((c for c in pkg if c.tag.endswith("revision")), None)
+    if rev is None:
+        continue
+    parts = {c.tag.split("}")[-1]: (c.text or "").strip() for c in rev}
+    major, minor, micro = parts.get("major", ""), parts.get("minor", "0"), parts.get("micro", "0")
+    if not (major.isdigit() and minor.isdigit() and micro.isdigit()):
+        continue
+    ver_tuple = (int(major), int(minor), int(micro))
+    ver_str = f"{major}.{minor}.{micro}"
+    for archives in pkg:
+        if not archives.tag.endswith("archives"):
+            continue
+        for archive in archives:
+            hos = next(((x.text or "").strip() for x in archive.iter() if x.tag.endswith("host-os")), None)
+            harch = next(((x.text or "").strip() for x in archive.iter() if x.tag.endswith("host-arch")), None)
+            if hos != "linux" or (harch is not None and harch not in ("x64", "x86_64")):
+                continue
+            url = next(((x.text or "").strip() for x in archive.iter() if x.tag.endswith("url")), "")
+            cs_el = next((x for x in archive.iter() if x.tag.endswith("checksum")), None)
+            if cs_el is None:
+                continue
+            cs_type = cs_el.attrib.get("type", "sha1").strip().lower()
+            cs_val = (cs_el.text or "").strip().lower()
+            if best is None or ver_tuple > best[0]:
+                best = (ver_tuple, ver_str, url, cs_type, cs_val)
+if best is None:
+    sys.exit("no stable Linux platform-tools archive found")
+_, ver_str, url, cs_type, cs_val = best
+if not re.fullmatch(r"[A-Za-z0-9._-]+\.zip", url):
+    sys.exit(f"unexpected archive URL: {url}")
+if cs_type == "sha256" and not re.fullmatch(r"[0-9a-f]{64}", cs_val):
+    sys.exit("invalid sha256 checksum")
+elif cs_type == "sha1" and not re.fullmatch(r"[0-9a-f]{40}", cs_val):
+    sys.exit("invalid sha1 checksum")
+elif cs_type not in ("sha1", "sha256"):
+    sys.exit(f"unsupported checksum type: {cs_type}")
+print(f"{ver_str}\t{url}\t{cs_type}\t{cs_val}")
+' <<<"${xml}") \
+    || die "could not parse stable Linux Android platform-tools metadata"
+  IFS=$'\t' read -r ANDROID_PLATFORM_TOOLS_VERSION filename \
+    ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE ANDROID_PLATFORM_TOOLS_CHECKSUM <<<"${parsed}"
+  [[ -n ${ANDROID_PLATFORM_TOOLS_VERSION} && -n ${filename} && -n ${ANDROID_PLATFORM_TOOLS_CHECKSUM} ]] \
+    || die "incomplete Android platform-tools metadata"
+  ANDROID_PLATFORM_TOOLS_URL=${ANDROID_PLATFORM_TOOLS_BASE_URL}/${filename}
+}
+
+# install_android_platform_tools [install_dir] [bin_dir]: installs Google's
+# official stable Android SDK Platform-Tools (adb, fastboot and their bundled
+# lib64/mke2fs helpers) into ~/.local/share/android-platform-tools and links
+# adb/fastboot into ~/.local/bin.
+# shellcheck disable=SC2120
+install_android_platform_tools() {
+  local install_dir=${1:-${HOME}/.local/share/android-platform-tools}
+  local bin_dir=${2:-${HOME}/.local/bin}
+  local marker=${install_dir}/.lan-ipxe-release
+  local archive=${WORK_DIR}/android-platform-tools.zip
+  local extract_dir=${WORK_DIR}/android-platform-tools
+  local source_dir=${extract_dir}/platform-tools
+  local marker_source=${WORK_DIR}/android-platform-tools-marker
+  local stage=${install_dir}.lan-ipxe-stage.$$
+  local backup=${install_dir}.lan-ipxe-backup.$$
+  local cmd adb_ver='' fastboot_ver=''
+
+  resolve_android_platform_tools_release
+
+  for cmd in "${ANDROID_PLATFORM_TOOLS_CMDS[@]}"; do
+    [[ ! -e ${bin_dir}/${cmd} || -L ${bin_dir}/${cmd} ]] \
+      || die "refusing to replace unmanaged path: ${bin_dir}/${cmd}"
+  done
+
+  if [[ -x ${install_dir}/adb && -x ${install_dir}/fastboot && -f ${marker} ]] \
+      && grep -Fxq 'managed-by=lan-ipxe/setup-debian-workstation.sh' "${marker}" \
+      && grep -Fxq "version=${ANDROID_PLATFORM_TOOLS_VERSION}" "${marker}" \
+      && grep -Fxq "archive-${ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE}=${ANDROID_PLATFORM_TOOLS_CHECKSUM}" "${marker}"; then
+    adb_ver=$("${install_dir}/adb" --version 2>/dev/null) \
+      || die "the installed adb command is not runnable"
+    [[ ${adb_ver} =~ Version[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]] \
+      && [[ ${BASH_REMATCH[1]} == "${ANDROID_PLATFORM_TOOLS_VERSION}" ]] \
+      || die "the managed adb reported unexpected version: ${adb_ver}"
+    fastboot_ver=$("${install_dir}/fastboot" --version 2>/dev/null) \
+      || die "the installed fastboot command is not runnable"
+    [[ ${fastboot_ver} =~ fastboot[[:space:]]+version[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]] \
+      && [[ ${BASH_REMATCH[1]} == "${ANDROID_PLATFORM_TOOLS_VERSION}" ]] \
+      || die "the managed fastboot reported unexpected version: ${fastboot_ver}"
+    mkdir -p -- "${bin_dir}"
+    for cmd in "${ANDROID_PLATFORM_TOOLS_CMDS[@]}"; do
+      ensure_symlink "${install_dir}/${cmd}" "${bin_dir}/${cmd}"
+    done
+    note "Android platform-tools ${ANDROID_PLATFORM_TOOLS_VERSION}: present and runnable"
+    return 0
+  fi
+
+  curl --proto '=https' --tlsv1.2 -fL --retry 3 \
+    -o "${archive}" "${ANDROID_PLATFORM_TOOLS_URL}" \
+    || die "could not download Android platform-tools ${ANDROID_PLATFORM_TOOLS_VERSION}"
+  if [[ ${ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE} == sha256 ]]; then
+    printf '%s  %s\n' "${ANDROID_PLATFORM_TOOLS_CHECKSUM}" "${archive}" | sha256sum -c - >/dev/null \
+      || die "Android platform-tools checksum mismatch"
+  else
+    printf '%s  %s\n' "${ANDROID_PLATFORM_TOOLS_CHECKSUM}" "${archive}" | sha1sum -c - >/dev/null \
+      || die "Android platform-tools checksum mismatch"
+  fi
+  rm -rf -- "${extract_dir}"
+  mkdir -p -- "${extract_dir}"
+  python3 -c '
+import os, stat, sys, zipfile
+archive_path, dest_dir = sys.argv[1], os.path.realpath(sys.argv[2])
+with zipfile.ZipFile(archive_path) as zf:
+    for info in zf.infolist():
+        name = info.filename
+        if os.path.isabs(name) or ".." in name.split("/"):
+            sys.exit(f"unsafe path in zip: {name}")
+        target = os.path.realpath(os.path.join(dest_dir, name))
+        if target != dest_dir and not target.startswith(dest_dir + os.sep):
+            sys.exit(f"zip path escapes destination: {name}")
+        mode = (info.external_attr >> 16) & 0o7777
+        if stat.S_ISLNK(info.external_attr >> 16):
+            link_target = zf.read(info).decode("utf-8")
+            if os.path.isabs(link_target) or ".." in link_target.split("/"):
+                sys.exit(f"unsafe symlink in zip: {name} -> {link_target}")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                os.unlink(target)
+            os.symlink(link_target, target)
+        elif info.is_dir():
+            os.makedirs(target, exist_ok=True)
+        else:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with zf.open(info) as src_f, open(target, "wb") as dst_f:
+                dst_f.write(src_f.read())
+            if mode:
+                os.chmod(target, mode)
+' "${archive}" "${extract_dir}" \
+    || die "could not extract the Android platform-tools archive"
+  [[ -x ${source_dir}/adb && -x ${source_dir}/fastboot ]] \
+    || die "Android platform-tools archive has an unexpected layout"
+  adb_ver=$("${source_dir}/adb" --version 2>/dev/null) \
+    || die "the extracted adb command is not runnable"
+  [[ ${adb_ver} =~ Version[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]] \
+    && [[ ${BASH_REMATCH[1]} == "${ANDROID_PLATFORM_TOOLS_VERSION}" ]] \
+    || die "the extracted adb reported unexpected version: ${adb_ver}"
+  fastboot_ver=$("${source_dir}/fastboot" --version 2>/dev/null) \
+    || die "the extracted fastboot command is not runnable"
+  [[ ${fastboot_ver} =~ fastboot[[:space:]]+version[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+) ]] \
+    && [[ ${BASH_REMATCH[1]} == "${ANDROID_PLATFORM_TOOLS_VERSION}" ]] \
+    || die "the extracted fastboot reported unexpected version: ${fastboot_ver}"
+
+  [[ ! -e ${stage} && ! -L ${stage} && ! -e ${backup} && ! -L ${backup} ]] \
+    || die "stale Android platform-tools staging path exists beside ${install_dir}"
+  mkdir -p -- "$(dirname "${install_dir}")"
+  cp -a -- "${source_dir}" "${stage}" \
+    || die "could not stage Android platform-tools under $(dirname "${install_dir}")"
+  printf '%s\n' \
+    'managed-by=lan-ipxe/setup-debian-workstation.sh' \
+    "version=${ANDROID_PLATFORM_TOOLS_VERSION}" \
+    "archive-${ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE}=${ANDROID_PLATFORM_TOOLS_CHECKSUM}" \
+    >"${marker_source}"
+  install -m 0644 -- "${marker_source}" "${stage}/.lan-ipxe-release"
+  if [[ -x ${install_dir}/adb ]]; then
+    "${install_dir}/adb" kill-server >/dev/null 2>&1 || true
+  fi
+  if [[ -e ${install_dir} || -L ${install_dir} ]]; then
+    mv -- "${install_dir}" "${backup}"
+    if ! mv -- "${stage}" "${install_dir}"; then
+      mv -- "${backup}" "${install_dir}" || true
+      die "could not activate Android platform-tools ${ANDROID_PLATFORM_TOOLS_VERSION}"
+    fi
+    rm -rf -- "${backup}"
+  else
+    mv -- "${stage}" "${install_dir}"
+  fi
+  mkdir -p -- "${bin_dir}"
+  for cmd in "${ANDROID_PLATFORM_TOOLS_CMDS[@]}"; do
+    ensure_symlink "${install_dir}/${cmd}" "${bin_dir}/${cmd}"
+  done
+  note "Android platform-tools ${ANDROID_PLATFORM_TOOLS_VERSION}: installed from verified official stable release"
+}
+
 # bashrc_diverted: Debian's /etc/bash.bashrc is diverted to BASHRC_DIVERT.
 bashrc_diverted() {
   [[ $(dpkg-divert --truename /etc/bash.bashrc 2>/dev/null) == "${BASHRC_DIVERT}" ]]
@@ -2293,6 +2556,161 @@ check_guest_repair_state() {
       check_report DRIFT "file /etc/apt/apt.conf.d/52-workstation-unattended-upgrades (retired on apply)"
     fi
   fi
+}
+
+# Android Terminal / Googlebook guests with linux_vm_manager configure enp0s14
+# statically via rtnetlink and push DNS into systemd-resolved over D-Bus. Left
+# untouched, /etc/netplan/50-cloud-init.yaml regenerates
+# /run/systemd/network/10-netplan-all-en.network on any daemon-reload, and the
+# 3-minute systemd watchdogs kill networkd/resolved across Android host sleep,
+# causing networkd to reclaim en* for DHCP (wiping IPv4 and breaking both DNS
+# and socat's AI_ADDRCONFIG loopback SSH forwarder) and resolved to drop its
+# runtime DNS server list.
+ANDROID_VM_NET_FILES=(
+  "etc/cloud/cloud.cfg.d/99-disable-network-config.cfg|/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg"
+  "etc/systemd/network/05-unmanaged-en.network|/etc/systemd/network/05-unmanaged-en.network"
+  "etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf|/etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf"
+  "etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf|/etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf"
+  "etc/systemd/resolved.conf.d/99-fallback-dns.conf|/etc/systemd/resolved.conf.d/99-fallback-dns.conf"
+)
+ANDROID_VM_NET_REMOVE=(
+  /etc/netplan/50-cloud-init.yaml
+  /run/systemd/network/10-netplan-all-en.network
+)
+
+# android_linux_vm_manager_present [root]: true on Android/Googlebook Debian 13
+# guests whose network is owned by linux_vm_manager (older AVF images without
+# it may rely on DHCP).
+# shellcheck disable=SC2120
+android_linux_vm_manager_present() {
+  local root=${1:-}
+  [[ -e ${root}/etc/systemd/system/linux_vm_manager.service \
+     || -e ${root}/usr/lib/systemd/system/linux_vm_manager.service ]]
+}
+
+# configure_android_vm_network [root]: installs the linux_vm_manager network,
+# watchdog and fallback-DNS guard, preserving live en* IPv4/route/DNS across
+# any required service restarts.
+# shellcheck disable=SC2120
+configure_android_vm_network() {
+  local root=${1:-}
+  android_linux_vm_manager_present "${root}" || return 0
+
+  local entry src dst net_changed=0 resolved_changed=0 daemon_reload_needed=0
+  local iface='' gw='' cidr='' dns_servers='' default_route='' line
+  local dns_arr=()
+
+  for dst in "${ANDROID_VM_NET_REMOVE[@]}"; do
+    if [[ -e ${root}${dst} || -L ${root}${dst} ]] \
+        || { [[ -z ${root} && ! -x ${dst%/*} ]] && sudo test -e "${dst}" 2>/dev/null; }; then
+      sudo rm -f -- "${root}${dst}" || die "could not remove ${root}${dst}"
+      note "${dst}: removed (prevents netplan from reclaiming en* for DHCP)"
+      net_changed=1
+      daemon_reload_needed=1
+    fi
+  done
+
+  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+    src=${entry%%|*}
+    dst=${entry#*|}
+    put_file -s "${FILES}/${src}" "${root}${dst}"
+    if (( PUT_FILE_CHANGED )); then
+      case ${dst} in
+        /etc/systemd/system/systemd-networkd.service.d/*)
+          net_changed=1
+          daemon_reload_needed=1
+          ;;
+        /etc/systemd/system/systemd-resolved.service.d/*)
+          resolved_changed=1
+          daemon_reload_needed=1
+          ;;
+        /etc/systemd/resolved.conf.d/*)
+          resolved_changed=1
+          ;;
+        *)
+          net_changed=1
+          ;;
+      esac
+    fi
+  done
+
+  (( daemon_reload_needed || net_changed || resolved_changed )) || return 0
+
+  if (( daemon_reload_needed )); then
+    sudo systemctl daemon-reload \
+      || die "could not reload systemd after updating Android VM network guard"
+  fi
+
+  if (( net_changed )) && systemctl is-active --quiet systemd-networkd.service 2>/dev/null; then
+    while IFS= read -r line; do
+      if [[ ${line} =~ ^default[[:space:]]+via[[:space:]]+([^[:space:]]+)[[:space:]]+dev[[:space:]]+(en[^[:space:]]+) ]]; then
+        gw=${BASH_REMATCH[1]}
+        iface=${BASH_REMATCH[2]}
+        break
+      fi
+    done < <(ip -4 route show default 2>/dev/null || true)
+    if [[ -n ${iface} ]]; then
+      cidr=$(ip -o -4 addr show dev "${iface}" scope global 2>/dev/null \
+        | awk '$3 == "inet" { print $4; exit }') || cidr=
+    fi
+    sudo systemctl restart systemd-networkd.service \
+      || die "could not restart systemd-networkd after updating Android VM network guard"
+    if [[ -n ${iface} && -n ${cidr} ]] \
+        && ! ip -o -4 addr show dev "${iface}" 2>/dev/null | grep -Fq " ${cidr}"; then
+      sudo ip addr replace "${cidr}" dev "${iface}" \
+        || die "could not restore ${cidr} on ${iface}"
+      note "${iface}: restored ${cidr} after transitioning off netplan DHCP"
+    fi
+    if [[ -n ${iface} && -n ${gw} ]] \
+        && ! ip -4 route show default dev "${iface}" 2>/dev/null | grep -Fq "via ${gw}"; then
+      sudo ip route replace default via "${gw}" dev "${iface}" \
+        || die "could not restore default route via ${gw} on ${iface}"
+    fi
+  fi
+
+  if (( resolved_changed )) && systemctl is-active --quiet systemd-resolved.service 2>/dev/null; then
+    if [[ -z ${iface} ]]; then
+      while IFS= read -r line; do
+        if [[ ${line} =~ ^default[[:space:]]+via[[:space:]]+[^[:space:]]+[[:space:]]+dev[[:space:]]+(en[^[:space:]]+) ]]; then
+          iface=${BASH_REMATCH[1]}
+          break
+        fi
+      done < <(ip -4 route show default 2>/dev/null || true)
+    fi
+    if [[ -n ${iface} ]]; then
+      dns_servers=$(resolvectl dns "${iface}" 2>/dev/null \
+        | sed -E 's/^Link [0-9]+ \([^)]+\):[[:space:]]*//') || dns_servers=
+      default_route=$(resolvectl default-route "${iface}" 2>/dev/null \
+        | awk '{ print $NF }') || default_route=
+    fi
+    sudo systemctl restart systemd-resolved.service \
+      || die "could not restart systemd-resolved after updating Android VM network guard"
+    if [[ -n ${iface} && -n ${dns_servers} ]]; then
+      read -r -a dns_arr <<<"${dns_servers}"
+      sudo resolvectl dns "${iface}" "${dns_arr[@]}" \
+        || warn "could not restore runtime DNS (${dns_servers}) on ${iface}; FallbackDNS remains active"
+      if [[ ${default_route} == yes ]]; then
+        sudo resolvectl default-route "${iface}" yes \
+          || warn "could not restore default-route DNS setting on ${iface}"
+      fi
+    fi
+  fi
+}
+
+# check_android_vm_network_state [root]: read-only drift report for the
+# linux_vm_manager network/watchdog/fallback-DNS guard.
+# shellcheck disable=SC2120
+check_android_vm_network_state() {
+  local root=${1:-} entry dst
+  android_linux_vm_manager_present "${root}" || return 0
+  for dst in "${ANDROID_VM_NET_REMOVE[@]}"; do
+    if [[ -e ${root}${dst} || -L ${root}${dst} ]]; then
+      check_report DRIFT "file ${dst} (removed on apply; prevents netplan from reclaiming en* for DHCP)"
+    fi
+  done
+  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+    check_file "${FILES}/${entry%%|*}" "${root}${entry#*|}" "file ${entry#*|}"
+  done
 }
 
 # antigravity_appimage_extract <image> <member> <dir>: extracts one AppImage
@@ -3764,6 +4182,7 @@ select_profile() {
   )
   if (( ! IS_ANDROID )); then
     SELECTED_PKGS+=("${PKGS_NON_ANDROID[@]}")
+    (( IS_AMD64 )) || SELECTED_PKGS+=("${PKGS_NON_ANDROID_ARM64[@]}")
     SELECTED_REPOS=(vscode google-chrome charm sing-box github-cli microsoft-prod wazuh)
     SELECTED_TOOLS=(antigravity "${SELECTED_TOOLS[@]}")
     MANAGED_FILES=(
@@ -3779,6 +4198,7 @@ select_profile() {
     )
   fi
   if (( IS_AMD64 )); then
+    SELECTED_TOOLS+=(platform-tools)
     SELECTED_FLATPAKS+=("${FLATPAKS_AMD64[@]}")
   fi
   if (( ! IS_GUEST )); then
@@ -3872,6 +4292,9 @@ print_plan() {
     "$( (( IS_GUEST )) && echo ', man-db triggers deferred to man-db.timer')"
   printf 'PLAN: CA-bundle symlinks %s -> %s\n' "${CA_BUNDLE_LINKS[*]}" "${CA_BUNDLE}"
   printf 'PLAN: replace installed distro Rust packages (%s) with rustup in one transaction\n' "${DISTRO_RUST_PKGS[*]}"
+  if (( IS_AMD64 )); then
+    printf 'PLAN: purge distro Android platform-tools (%s) and install Google official stable platform-tools into ~/.local/share/android-platform-tools (linked into ~/.local/bin)\n' "${DISTRO_ANDROID_TOOLS_PKGS[*]}"
+  fi
   printf 'PLAN: apt-get install %d packages:\n' "${#SELECTED_PKGS[@]}"
   printf '  %s\n' "${SELECTED_PKGS[@]}"
   printf 'PLAN: jm2 release packages (%s; SHA-256 from GitHub):\n' \
@@ -3898,6 +4321,7 @@ print_plan() {
   printf '      /etc/default/locale linked to /etc/locale.conf (as Debian 13 relinks it at boot)\n'
   if (( IS_ANDROID )); then
     printf 'PLAN: unattended-upgrades: skipped in an android guest (avoid low-RAM / dpkg lock contention)\n'
+    printf 'PLAN: Android linux_vm_manager network guard (when linux_vm_manager.service is present): disable cloud-init/netplan DHCP on en*, mark en* unmanaged in systemd-networkd, disable networkd/resolved sleep watchdogs, and set FallbackDNS\n'
     printf 'PLAN: Weston panel launchers -> %s (managed fenced block; preserves stock [libinput]/[core]/[shell] and host taskbar pinning is host-owned)\n' "$(weston_ini_path)"
   else
     printf 'PLAN: unattended-upgrades applies every update (%s)%s\n' "${UPDATE_TIMERS[*]}" \
@@ -4113,6 +4537,12 @@ check_state() {
     if [[ ${tool} == owntone ]] && tool_present "${id}" \
         && ! owntone_built_here "$(deb_version owntone)"; then
       check_report DRIFT "tool owntone (built for another Debian release)"
+    elif [[ ${tool} == platform-tools ]]; then
+      if android_platform_tools_installed; then
+        check_report CURRENT "tool platform-tools"
+      else
+        check_report DRIFT "tool platform-tools"
+      fi
     elif tool_present "${id}"; then
       check_report CURRENT "tool ${tool}"
     else
@@ -4135,6 +4565,12 @@ check_state() {
     ! deb_installed "${pkg}" \
       || check_report DRIFT "distro package ${pkg}: installed (replaced by rustup)"
   done
+  if (( IS_AMD64 )); then
+    for pkg in "${DISTRO_ANDROID_TOOLS_PKGS[@]}"; do
+      ! deb_installed "${pkg}" \
+        || check_report DRIFT "distro package ${pkg}: installed (replaced by official Android platform-tools)"
+    done
+  fi
   [[ ! -e ${HOME}/.local/bin/opencode && ! -L ${HOME}/.local/bin/opencode ]] \
     || check_report DRIFT "${HOME}/.local/bin/opencode: present (OpenCode is replaced by Crush)"
   while read -r _ dst; do
@@ -4186,6 +4622,7 @@ check_state() {
     check_guest_repair_state
   fi
   if (( IS_ANDROID )); then
+    check_android_vm_network_state
     status=$(weston_ini_status)
     [[ -z ${status} ]] || check_report "${status%% *}" "${status#* }"
   else
@@ -4319,6 +4756,10 @@ if (( IS_GUEST )); then
   repair_guest_from_metal
 fi
 if (( IS_ANDROID )); then
+  if android_linux_vm_manager_present; then
+    log "Android VM network guard (linux_vm_manager)"
+    configure_android_vm_network
+  fi
   retire_android_guest_extras
 fi
 
@@ -4370,6 +4811,11 @@ purge_lutris_debian
 log "Node.js/npm retirement"
 purge_nodejs_debian
 
+if (( IS_AMD64 )); then
+  log "Distro Android platform-tools retirement (replaced by Google's official release)"
+  purge_distro_android_tools_debian
+fi
+
 log "Rust packages (rustup replaces the distro toolchain)"
 replace_distro_rust
 
@@ -4392,7 +4838,7 @@ if (( GUEST_AUTOREMOVE_NEEDED )); then
   apt_get autoremove --purge || die "apt-get autoremove failed after guest repair"
 fi
 (( ${#APT_VM_OPTS[@]} )) && sync
-for required_command in base64 git jq od sha512sum; do
+for required_command in base64 git jq od python3 sha1sum sha512sum; do
   command -v "${required_command}" >/dev/null \
     || die "release resolution requires ${required_command}"
 done
@@ -4458,10 +4904,20 @@ keep_installed zed || install_zed
 log "uv (verified official release)"
 keep_installed uv || install_uv
 
+if (( IS_AMD64 )); then
+  log "Android SDK Platform-Tools (verified official stable release)"
+  if (( NO_UPGRADE )) && android_platform_tools_installed; then
+    note "platform-tools: installed; kept at its current version (--no-upgrade)"
+  else
+    install_android_platform_tools
+  fi
+fi
+
 refresh_desktop_databases
 
 expected_commands=(agy carryout claude code codex crossdock crush pwsh uv zed)
 (( IS_ANDROID )) || expected_commands=(antigravity "${expected_commands[@]}")
+(( ! IS_AMD64 )) || expected_commands+=(adb fastboot)
 for command_name in "${expected_commands[@]}"; do
   PATH="${HOME}/.local/bin:${PATH}" command -v "${command_name}" >/dev/null \
     || die "expected workstation command is unavailable: ${command_name}"

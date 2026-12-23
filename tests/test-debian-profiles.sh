@@ -176,12 +176,14 @@ test_profile_selection() {
             || fail "${id}: android guest omits display profile"
           grep -Fq 'files/etc/systemd/user-environment-generators/90-android-guest-display -> /etc/systemd/user-environment-generators/90-android-guest-display' <<<"${files}" \
             || fail "${id}: android guest omits systemd user display generator"
+          [[ ${out} == *'Android linux_vm_manager network guard'* ]] \
+            || fail "${id}: android guest omits linux_vm_manager network guard"
           [[ ${out} == *'Weston panel launchers ->'* ]] \
             || fail "${id}: android guest omits Weston panel launchers"
           [[ ${out} == *'unattended-upgrades: skipped in an android guest'* ]] \
             || fail "${id}: android guest does not skip unattended-upgrades"
         else
-          for item in chromium google-chrome-stable unattended-upgrades adb qdl vlc \
+          for item in chromium google-chrome-stable unattended-upgrades qdl vlc \
               fonts-noto-cjk libboost-all-dev maven; do
             has_line "${item}" "${pkgs}" || fail "${id}: omits non-android package ${item}"
           done
@@ -197,14 +199,24 @@ test_profile_selection() {
         fi
         if [[ ${arch} == x86_64 ]]; then
           has_line com.google.AndroidStudio "${flatpaks}" || fail "${id}: omits Android Studio"
+          has_line platform-tools "${tools}" || fail "${id}: omits official Android platform-tools"
+          ! has_line adb "${pkgs}" || fail "${id}: x86_64 installs distro adb package"
+          ! has_line fastboot "${pkgs}" || fail "${id}: x86_64 installs distro fastboot package"
+          [[ ${out} == *'purge distro Android platform-tools (adb fastboot)'* ]] \
+            || fail "${id}: plan does not announce distro adb/fastboot purge"
         else
           ! has_line com.google.AndroidStudio "${flatpaks}" || fail "${id}: Android Studio on arm64"
+          ! has_line platform-tools "${tools}" || fail "${id}: arm64 selects x86_64-only platform-tools"
+          if [[ ${guest} != android ]]; then
+            has_line adb "${pkgs}" || fail "${id}: arm64 non-android omits distro adb"
+            has_line fastboot "${pkgs}" || fail "${id}: arm64 non-android omits distro fastboot"
+          fi
         fi
 
         if [[ ${guest} == none ]]; then
           [[ ${out} != *GUEST:* ]] || fail "${id}: bare metal planned as a guest"
           for item in gnome-core gdm3 clamav-daemon firewalld auditd aide rasdaemon \
-              cockpit cockpit-files/trixie-backports gnome-shell-extension-freon \
+              android-udev-rules cockpit cockpit-files/trixie-backports gnome-shell-extension-freon \
               gnome-shell-extension-desktop-icons-ng ptyxis lm-sensors network-manager \
               systemd-zram-generator firmware-sof-signed; do
             [[ ${item} == gdm3 ]] && continue
@@ -713,12 +725,15 @@ test_check_guest_scope() (
   done
   # Isolate from any real /etc leftovers on the host running this test.
   check_guest_repair_state() { :; }
+  android_linux_vm_manager_present() { return 0; }
   unset XDG_CONFIG_HOME
 # shellcheck disable=SC2034  # read by the sourced check_state
-  HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 PROFILE=core
+  HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 IS_AMD64=1 PROFILE=core
   select_profile
   out=$(check_state) && fail 'a bare system reported converged'
-  for item in clamav firewalld workstation-lan audit AIDE gdm.service dconf 'Realtek USB' weston.ini 90-android-guest-caches.sh 91-android-guest-display.sh 90-android-guest-display; do
+  for item in clamav firewalld workstation-lan audit AIDE gdm.service dconf 'Realtek USB' weston.ini \
+      90-android-guest-caches.sh 91-android-guest-display.sh 90-android-guest-display \
+      05-unmanaged-en.network 99-disable-network-config.cfg 99-no-watchdog.conf 99-fallback-dns.conf; do
     ! grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check reports ${item}"
   done
   for item in 'file /etc/apt/sources.list.d/debian.sources' 'package google-chrome-stable' 'tool antigravity' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
@@ -726,7 +741,7 @@ test_check_guest_scope() (
     grep -Fq -- "${item}" <<<"${out}" || fail "a crostini check omits ${item}"
   done
 # shellcheck disable=SC2034  # read by the sourced check_state
-  ENVIRONMENT=android IS_GUEST=1 IS_ANDROID=1
+  ENVIRONMENT=android IS_GUEST=1 IS_ANDROID=1 IS_AMD64=1
   select_profile
   out=$(check_state) && fail 'a bare android guest reported converged'
   for item in clamav firewalld workstation-lan audit AIDE gdm.service dconf 'Realtek USB' \
@@ -734,10 +749,16 @@ test_check_guest_scope() (
       '52-workstation-unattended-upgrades' '/etc/default/google-chrome'; do
     ! grep -Fq -- "${item}" <<<"${out}" || fail "an android check reports ${item}"
   done
-  for item in 'file /etc/apt/sources.list.d/debian.sources' 'tool agy' 'tool zed' 'key /etc/apt/keyrings/microsoft.asc' \
+  for item in 'file /etc/apt/sources.list.d/debian.sources' 'tool agy' 'tool zed' 'tool platform-tools' \
+      'key /etc/apt/keyrings/microsoft.asc' \
       'file /etc/profile.d/90-android-guest-caches.sh' \
       'file /etc/profile.d/91-android-guest-display.sh' \
       'file /etc/systemd/user-environment-generators/90-android-guest-display' \
+      'file /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg' \
+      'file /etc/systemd/network/05-unmanaged-en.network' \
+      'file /etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf' \
+      'file /etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf' \
+      'file /etc/systemd/resolved.conf.d/99-fallback-dns.conf' \
       "file ${HOME}/.config/weston.ini (managed launcher block)" \
       'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
     grep -Fq -- "${item}" <<<"${out}" || fail "an android check omits ${item}"
@@ -1598,6 +1619,341 @@ test_vm_apt_optimizations() (
     || fail 'guest did not preseed man-db/auto-update=false'
 )
 
+# Android/Googlebook linux_vm_manager network/watchdog/fallback-DNS guard:
+# skipped when linux_vm_manager.service is absent; otherwise removes netplan's
+# DHCP files, installs the 5 guard payloads, reloads/restarts networkd and
+# resolved while preserving live en* IPv4/route/DNS, and is idempotent.
+test_android_vm_network_guard() (
+  load_helpers
+  local root=${TEST_ROOT}/android-vm-net log=${TEST_ROOT}/android-vm-net.log
+  local entry src out netd_wiped=0
+  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+    src=${entry%%|*}
+    [[ -f ${REPO_ROOT}/files/${src} ]] || fail "missing Android VM network payload files/${src}"
+  done
+
+  # 1. Absent linux_vm_manager.service: complete no-op.
+  mkdir -p "${root}/etc/netplan" "${root}/run/systemd/network"
+  printf 'network:\n  version: 2\n' >"${root}/etc/netplan/50-cloud-init.yaml"
+  printf '[Match]\nName=en*\n' >"${root}/run/systemd/network/10-netplan-all-en.network"
+  ! android_linux_vm_manager_present "${root}" || fail 'linux_vm_manager detected when absent'
+  CHECK_DRIFT=0
+  out=$(check_android_vm_network_state "${root}")
+  [[ -z ${out} && ${CHECK_DRIFT} == 0 ]] \
+    || fail "check_android_vm_network_state ran without linux_vm_manager: ${out}"
+  : >"${log}"
+  systemctl() { printf 'systemctl %s\n' "$*" >>"${log}"; return 0; }
+  configure_android_vm_network "${root}" >/dev/null
+  [[ -f ${root}/etc/netplan/50-cloud-init.yaml && ! -s ${log} ]] \
+    || fail 'configure_android_vm_network modified host without linux_vm_manager'
+
+  # 2. Present linux_vm_manager.service: drift reported, then cleanly remediated.
+  mkdir -p "${root}/etc/systemd/system"
+  : >"${root}/etc/systemd/system/linux_vm_manager.service"
+  android_linux_vm_manager_present "${root}" || fail 'linux_vm_manager not detected when present'
+  CHECK_DRIFT=0
+  out=$(check_android_vm_network_state "${root}")
+  for entry in /etc/netplan/50-cloud-init.yaml /run/systemd/network/10-netplan-all-en.network \
+      /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg \
+      /etc/systemd/network/05-unmanaged-en.network \
+      /etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf \
+      /etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf \
+      /etc/systemd/resolved.conf.d/99-fallback-dns.conf; do
+    grep -Fq "DRIFT    file ${entry}" <<<"${out}" \
+      || fail "android VM network check missed drift for ${entry}: ${out}"
+  done
+
+  local ipv4_present=1 route_present=1
+  sudo() {
+    case $1 in
+      install)
+        shift
+        local args=()
+        while (( $# )); do
+          case $1 in
+            -o|-g) shift 2 ;;
+            *) args+=("$1"); shift ;;
+          esac
+        done
+        command install "${args[@]}"
+        ;;
+      stat)
+        shift
+        if [[ $1 == -c && $2 == '%a:%u:%g' ]]; then
+          printf '%s:0:0\n' "$(command stat -c '%a' -- "${@: -1}")"
+        else
+          command stat "$@"
+        fi
+        ;;
+      *)
+        "$@"
+        ;;
+    esac
+  }
+  systemctl() {
+    printf 'systemctl %s\n' "$*" >>"${log}"
+    case "$*" in
+      'is-active --quiet systemd-networkd.service'|'is-active --quiet systemd-resolved.service')
+        return 0 ;;
+      'restart systemd-networkd.service')
+        # Simulate networkd wiping static IPv4/route when leaving old netplan state.
+        netd_wiped=1
+        ipv4_present=0
+        route_present=0
+        return 0 ;;
+      *) return 0 ;;
+    esac
+  }
+  ip() {
+    printf 'ip %s\n' "$*" >>"${log}"
+    case "$*" in
+      '-4 route show default'|'-4 route show default dev enp0s14')
+        (( route_present )) && printf 'default via 192.168.128.1 dev enp0s14 proto static\n'
+        return 0 ;;
+      '-o -4 addr show dev enp0s14'*)
+        (( ipv4_present )) && printf '5: enp0s14    inet 192.168.128.2/24 brd 192.168.128.255 scope global enp0s14\n'
+        return 0 ;;
+      'addr replace 192.168.128.2/24 dev enp0s14')
+        ipv4_present=1
+        return 0 ;;
+      'route replace default via 192.168.128.1 dev enp0s14')
+        route_present=1
+        return 0 ;;
+    esac
+  }
+  resolvectl() {
+    printf 'resolvectl %s\n' "$*" >>"${log}"
+    case "$*" in
+      'dns enp0s14') printf 'Link 5 (enp0s14): 172.17.219.246\n' ;;
+      'default-route enp0s14') printf 'Link 5 (enp0s14): yes\n' ;;
+      *) return 0 ;;
+    esac
+  }
+
+  configure_android_vm_network "${root}" >/dev/null
+  [[ ! -e ${root}/etc/netplan/50-cloud-init.yaml && ! -e ${root}/run/systemd/network/10-netplan-all-en.network ]] \
+    || fail 'netplan files were not removed'
+  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+    cmp -s "${REPO_ROOT}/files/${entry%%|*}" "${root}${entry#*|}" \
+      || fail "installed ${entry#*|} differs from payload"
+  done
+  (( netd_wiped && ipv4_present && route_present )) \
+    || fail 'enp0s14 IPv4/default route were not restored after networkd restart'
+  grep -Fxq 'systemctl daemon-reload' "${log}" || fail 'daemon-reload not run'
+  grep -Fxq 'systemctl restart systemd-networkd.service' "${log}" || fail 'networkd not restarted'
+  grep -Fxq 'systemctl restart systemd-resolved.service' "${log}" || fail 'resolved not restarted'
+  grep -Fxq 'resolvectl dns enp0s14 172.17.219.246' "${log}" || fail 'runtime DNS not restored'
+  grep -Fxq 'resolvectl default-route enp0s14 yes' "${log}" || fail 'default-route DNS not restored'
+
+  out=$(check_android_vm_network_state "${root}")
+  ! grep -Fq 'DRIFT' <<<"${out}" || fail "check_android_vm_network_state still reports drift: ${out}"
+  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+    grep -Fq "CURRENT  file ${entry#*|}" <<<"${out}" \
+      || fail "converged check missed CURRENT for ${entry#*|}: ${out}"
+  done
+
+  # 3. Idempotent re-run: no daemon-reload or service restarts.
+  : >"${log}"
+  configure_android_vm_network "${root}" >/dev/null
+  [[ ! -s ${log} ]] || fail "converged re-run touched services: $(cat "${log}")"
+)
+
+# Official Google Android SDK Platform-Tools: resolves stable channel (not dev)
+# from repository2-3.xml, verifies checksums, extracts safely, swaps atomically,
+# skips re-download when current, purges distro adb/fastboot, and fails closed.
+test_android_platform_tools() (
+  load_helpers
+  local dir=${TEST_ROOT}/platform-tools
+  local install_dir=${dir}/share/android-platform-tools
+  local bin_dir=${dir}/bin
+  local zip_v1=${dir}/platform-tools_r37.0.3-linux.zip
+  local zip_v2=${dir}/platform-tools_r37.0.4-linux.zip
+  local zip_bad=${dir}/platform-tools_bad.zip
+  local curl_log=${dir}/curl.log kill_log=${dir}/kill.log apt_log=${dir}/apt.log
+  local sha_v1 sha_v2 xml_doc
+  mkdir -p "${dir}" "${bin_dir}"
+# shellcheck disable=SC2034  # consumed by sourced install_android_platform_tools
+  WORK_DIR=${dir}/work
+  mkdir -p "${WORK_DIR}"
+
+  make_pt_zip() {
+    local out_zip=$1 ver=$2 evil=${3:-0}
+    python3 - "${out_zip}" "${ver}" "${evil}" "${kill_log}" <<'PYEOF'
+import sys, zipfile
+out_zip, ver, evil, kill_log = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+adb_script = (
+    "#!/usr/bin/env bash\n"
+    "if [[ ${1:-} == --version ]]; then\n"
+    f"  printf 'Android Debug Bridge version 1.0.41\\nVersion {ver}-16887417\\n'\n"
+    "elif [[ ${1:-} == kill-server ]]; then\n"
+    f"  printf 'kill-server {ver}\\n' >>'{kill_log}'\n"
+    "fi\n"
+)
+fb_script = (
+    "#!/usr/bin/env bash\n"
+    "if [[ ${1:-} == --version ]]; then\n"
+    f"  printf 'fastboot version {ver}-16887417\\n'\n"
+    "fi\n"
+)
+with zipfile.ZipFile(out_zip, "w") as zf:
+    for rel, content, mode in [
+        ("platform-tools/adb", adb_script, 0o100755),
+        ("platform-tools/fastboot", fb_script, 0o100755),
+        ("platform-tools/lib64/libc++.so", "fake-libcxx\n", 0o100644),
+        ("platform-tools/source.properties", f"Pkg.Revision={ver}\n", 0o100644),
+    ]:
+        zi = zipfile.ZipInfo(rel)
+        zi.external_attr = mode << 16
+        zf.writestr(zi, content)
+    if evil:
+        zi = zipfile.ZipInfo("../escaped.txt")
+        zi.external_attr = 0o100644 << 16
+        zf.writestr(zi, "pwned\n")
+PYEOF
+  }
+
+  make_pt_zip "${zip_v1}" 37.0.3
+  make_pt_zip "${zip_v2}" 37.0.4
+  make_pt_zip "${zip_bad}" 37.0.3 1
+  sha_v1=$(sha1sum -- "${zip_v1}" | awk '{print $1}')
+  sha_v2=$(sha1sum -- "${zip_v2}" | awk '{print $1}')
+
+  xml_doc=$(cat <<XML
+<?xml version="1.0" encoding="UTF-8"?>
+<sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03">
+  <channel id="channel-0">stable</channel>
+  <channel id="channel-2">dev</channel>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>4</micro></revision>
+    <channelRef ref="channel-2"/>
+    <archives>
+      <archive>
+        <complete><checksum type="sha1">${sha_v2}</checksum><url>platform-tools_r37.0.4-linux.zip</url></complete>
+        <host-os>linux</host-os>
+      </archive>
+    </archives>
+  </remotePackage>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
+    <channelRef ref="channel-0"/>
+    <archives>
+      <archive>
+        <complete><checksum type="sha1">0000000000000000000000000000000000000000</checksum><url>platform-tools_r37.0.3-darwin.zip</url></complete>
+        <host-os>macosx</host-os>
+      </archive>
+      <archive>
+        <complete><checksum type="sha1">${sha_v1}</checksum><url>platform-tools_r37.0.3-linux.zip</url></complete>
+        <host-os>linux</host-os>
+      </archive>
+    </archives>
+  </remotePackage>
+</sdk:sdk-repository>
+XML
+)
+
+  fetch_release_document() { printf '%s\n' "${xml_doc}"; }
+  resolve_android_platform_tools_release
+  [[ ${ANDROID_PLATFORM_TOOLS_VERSION} == 37.0.3 ]] \
+    || fail "selected non-stable version: ${ANDROID_PLATFORM_TOOLS_VERSION}"
+  [[ ${ANDROID_PLATFORM_TOOLS_URL} == "${ANDROID_PLATFORM_TOOLS_BASE_URL}/platform-tools_r37.0.3-linux.zip" ]] \
+    || fail "wrong platform-tools URL: ${ANDROID_PLATFORM_TOOLS_URL}"
+  [[ ${ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE} == sha1 && ${ANDROID_PLATFORM_TOOLS_CHECKSUM} == "${sha_v1}" ]] \
+    || fail "wrong platform-tools checksum: ${ANDROID_PLATFORM_TOOLS_CHECKSUM_TYPE}:${ANDROID_PLATFORM_TOOLS_CHECKSUM}"
+
+  local serve_zip=${zip_v1}
+  : >"${curl_log}"
+  : >"${kill_log}"
+  curl() {
+    local out_file=''
+    while (( $# )); do
+      if [[ $1 == -o ]]; then out_file=$2; shift 2; continue; fi
+      shift
+    done
+    printf 'curl %s\n' "${serve_zip}" >>"${curl_log}"
+    cp -- "${serve_zip}" "${out_file}"
+  }
+
+  # Fresh install of stable 37.0.3.
+  ! android_platform_tools_installed "${install_dir}" "${bin_dir}" \
+    || fail 'uninstalled platform-tools reported present'
+  install_android_platform_tools "${install_dir}" "${bin_dir}" >/dev/null
+  android_platform_tools_installed "${install_dir}" "${bin_dir}" \
+    || fail 'installed platform-tools not recognized'
+  [[ -f ${install_dir}/lib64/libc++.so ]] || fail 'bundled lib64/libc++.so missing'
+  [[ $(wc -l <"${curl_log}") == 1 ]] || fail 'initial install did not download once'
+
+  # Converged re-run: marker fast path skips download.
+  install_android_platform_tools "${install_dir}" "${bin_dir}" >/dev/null
+  [[ $(wc -l <"${curl_log}") == 1 ]] || fail 'converged platform-tools re-downloaded archive'
+
+  # Upgrade to 37.0.4: kills old adb server and swaps atomically.
+  xml_doc=${xml_doc//<channelRef ref=\"channel-2\"\/>/<channelRef ref=\"channel-0\"\/>}
+  serve_zip=${zip_v2}
+  install_android_platform_tools "${install_dir}" "${bin_dir}" >/dev/null
+  grep -Fxq 'kill-server 37.0.3' "${kill_log}" || fail 'upgrade did not stop old adb server'
+  grep -Fxq 'version=37.0.4' "${install_dir}/.lan-ipxe-release" || fail 'marker not updated to 37.0.4'
+
+  # Checksum mismatch fails closed and preserves existing 37.0.4 install.
+  xml_doc=${xml_doc//<micro>4<\/micro>/<micro>5<\/micro>}
+  serve_zip=${zip_v1}
+  ( install_android_platform_tools "${install_dir}" "${bin_dir}" ) >/dev/null 2>&1 \
+    && fail 'checksum mismatch succeeded'
+  grep -Fxq 'version=37.0.4' "${install_dir}/.lan-ipxe-release" \
+    || fail 'failed checksum corrupted existing install'
+
+  # ZipSlip archive is rejected before touching destination.
+  local sha_bad
+  sha_bad=$(sha1sum -- "${zip_bad}" | awk '{print $1}')
+  xml_doc=$(cat <<XML
+<sdk-repository>
+  <channel id="channel-0">stable</channel>
+  <remotePackage path="platform-tools">
+    <revision><major>37</major><minor>0</minor><micro>5</micro></revision>
+    <channelRef ref="channel-0"/>
+    <archives><archive>
+      <complete><checksum type="sha1">${sha_bad}</checksum><url>platform-tools_r37.0.5-linux.zip</url></complete>
+      <host-os>linux</host-os>
+    </archive></archives>
+  </remotePackage>
+</sdk-repository>
+XML
+)
+  serve_zip=${zip_bad}
+  ( install_android_platform_tools "${install_dir}" "${bin_dir}" ) >/dev/null 2>&1 \
+    && fail 'path-traversal zip succeeded'
+  [[ ! -e ${WORK_DIR}/escaped.txt ]] || fail 'path-traversal zip wrote outside extract_dir'
+
+  # Refuses to replace an unmanaged regular file at bin_dir/adb.
+  rm -f -- "${bin_dir}/adb"
+  printf '#!/bin/sh\n' >"${bin_dir}/adb"
+  ( install_android_platform_tools "${install_dir}" "${bin_dir}" ) >/dev/null 2>&1 \
+    && fail 'replaced unmanaged regular file at bin_dir/adb'
+
+  # Distro adb/fastboot purge helper.
+  local db=${dir}/dpkg-adb
+  fake_dpkg "${db}"
+  apt_get() {
+    printf '%s\n' "$*" >>"${apt_log}"
+    if [[ $1 == purge ]]; then
+      shift
+      [[ ${1:-} == --auto-remove ]] && shift
+      local p
+      for p in "$@"; do
+        sed -i "/^${p} /d" "${db}"
+      done
+    fi
+  }
+  printf 'adb install\nfastboot install\n' >"${db}"
+  : >"${apt_log}"
+  purge_distro_android_tools_debian >/dev/null
+  grep -Fxq 'purge --auto-remove adb fastboot' "${apt_log}" \
+    || fail "purge_distro_android_tools_debian did not purge adb fastboot: $(cat "${apt_log}")"
+  ! deb_installed adb && ! deb_installed fastboot || fail 'distro adb/fastboot still installed'
+  : >"${apt_log}"
+  purge_distro_android_tools_debian >/dev/null
+  [[ ! -s ${apt_log} ]] || fail 'purge_distro_android_tools_debian ran apt when absent'
+)
+
 test_argument_parsing
 printf 'PASS argument parsing, refusals (games profiles, full in a guest, non-Debian)\n'
 test_profile_selection
@@ -1652,3 +2008,7 @@ test_check_file_root_only
 printf 'PASS --check reads root-only files through cached sudo (NOTE without it)\n'
 test_default_locale_link
 printf 'PASS /etc/locale.conf managed; /etc/default/locale kept as its link\n'
+test_android_vm_network_guard
+printf 'PASS Android linux_vm_manager network/watchdog/fallback-DNS guard\n'
+test_android_platform_tools
+printf 'PASS Google official stable Android platform-tools install and distro adb/fastboot purge\n'
