@@ -723,9 +723,10 @@ test_check_guest_scope() (
   for command_name in sudo systemctl flatpak dpkg dpkg-query dpkg-divert gio gsettings sensors locale getent; do
     eval "${command_name}() { return 1; }"
   done
-  # Isolate from any real /etc leftovers on the host running this test.
+  # Isolate from any real /etc leftovers and live host routes.
   check_guest_repair_state() { :; }
   android_linux_vm_manager_present() { return 0; }
+  android_vm_static_network() { return 0; }
   unset XDG_CONFIG_HOME
 # shellcheck disable=SC2034  # read by the sourced check_state
   HOME=${TEST_ROOT}/check-home ENVIRONMENT=crostini IS_GUEST=1 IS_ANDROID=0 IS_AMD64=1 PROFILE=core
@@ -762,6 +763,18 @@ test_check_guest_scope() (
       "file ${HOME}/.config/weston.ini (managed launcher block)" \
       'package wazuh-agent' 'diversion /etc/bash.bashrc'; do
     grep -Fq -- "${item}" <<<"${out}" || fail "an android check omits ${item}"
+  done
+  # DHCP-based linux_vm_manager Android guests keep netplan/DHCP and check only
+  # the watchdog and FallbackDNS drop-ins.
+  android_vm_static_network() { return 1; }
+  out=$(check_state) && fail 'a bare DHCP android guest reported converged'
+  for item in '05-unmanaged-en.network' '99-disable-network-config.cfg'; do
+    ! grep -Fq -- "${item}" <<<"${out}" || fail "a DHCP android check reports ${item}"
+  done
+  for item in 'file /etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf' \
+      'file /etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf' \
+      'file /etc/systemd/resolved.conf.d/99-fallback-dns.conf'; do
+    grep -Fq -- "${item}" <<<"${out}" || fail "a DHCP android check omits ${item}"
   done
 # shellcheck disable=SC2034  # read by the sourced check_state
   ENVIRONMENT=metal IS_GUEST=0 IS_ANDROID=0
@@ -1620,17 +1633,74 @@ test_vm_apt_optimizations() (
 )
 
 # Android/Googlebook linux_vm_manager network/watchdog/fallback-DNS guard:
-# skipped when linux_vm_manager.service is absent; otherwise removes netplan's
-# DHCP files, installs the 5 guard payloads, reloads/restarts networkd and
-# resolved while preserving live en* IPv4/route/DNS, and is idempotent.
+# skipped when linux_vm_manager.service is absent; on DHCP-based builds (e.g.
+# arm64 enp0s13) installs only the watchdog/FallbackDNS drop-ins while keeping
+# netplan/DHCP intact; on static rtnetlink builds (e.g. enp0s14) also removes
+# netplan's DHCP files, marks en* unmanaged, and preserves live static
+# IPv4/route/DNS across service restarts.
 test_android_vm_network_guard() (
   load_helpers
   local root=${TEST_ROOT}/android-vm-net log=${TEST_ROOT}/android-vm-net.log
+  local dhcp_root=${TEST_ROOT}/android-vm-net-dhcp
   local entry src out netd_wiped=0
   for entry in "${ANDROID_VM_NET_FILES[@]}"; do
     src=${entry%%|*}
     [[ -f ${REPO_ROOT}/files/${src} ]] || fail "missing Android VM network payload files/${src}"
   done
+
+  # 0. Static vs DHCP en* detection matrix (android_vm_static_network).
+  ip() {
+    case "$*" in
+      '-4 route show default')
+        printf 'default via 10.115.11.107 dev enp0s13 proto dhcp src 10.115.11.58 metric 100 \n' ;;
+      '-o -4 addr show dev enp0s13 scope global')
+        printf '5: enp0s13    inet 10.115.11.58/24 metric 100 brd 10.115.11.255 scope global dynamic enp0s13\\       valid_lft 2204sec preferred_lft 2204sec\n' ;;
+    esac
+  }
+  ! android_vm_static_network || fail 'proto dhcp enp0s13 misclassified as static'
+
+  ip() {
+    case "$*" in
+      '-4 route show default')
+        printf 'default via 10.115.11.107 dev enp0s13\n' ;;
+      '-o -4 addr show dev enp0s13 scope global')
+        printf '5: enp0s13    inet 10.115.11.58/24 brd 10.115.11.255 scope global dynamic enp0s13\n' ;;
+    esac
+  }
+  ! android_vm_static_network || fail 'dynamic IPv4 enp0s13 misclassified as static'
+
+  ip() {
+    case "$*" in
+      '-4 route show default')
+        printf 'default via 10.0.0.1 dev tun0\n' ;;
+      '-o -4 addr show scope global')
+        printf '5: enp0s13    inet 10.115.11.58/24 brd 10.115.11.255 scope global dynamic enp0s13\n' ;;
+    esac
+  }
+  ! android_vm_static_network || fail 'VPN-masked dynamic enp0s13 misclassified as static'
+
+  ip() {
+    case "$*" in
+      '-4 route show default')
+        printf 'default via 10.0.0.1 dev tun0\n' ;;
+      '-o -4 addr show scope global')
+        printf '5: enp0s14    inet 192.168.128.2/24 brd 192.168.128.255 scope global enp0s14\n' ;;
+    esac
+  }
+  android_vm_static_network || fail 'VPN-masked static enp0s14 not detected as static'
+
+  ip() { return 0; }
+  ! android_vm_static_network || fail 'missing en* IPv4 did not fail safe to non-static'
+
+  ip() {
+    case "$*" in
+      '-4 route show default')
+        printf 'default via 192.168.128.1 dev enp0s14\n' ;;
+      '-o -4 addr show dev enp0s14 scope global')
+        printf '5: enp0s14    inet 192.168.128.2/24 brd 192.168.128.255 scope global enp0s14\n' ;;
+    esac
+  }
+  android_vm_static_network || fail 'static enp0s14 (implicit proto boot) not detected as static'
 
   # 1. Absent linux_vm_manager.service: complete no-op.
   mkdir -p "${root}/etc/netplan" "${root}/run/systemd/network"
@@ -1647,23 +1717,6 @@ test_android_vm_network_guard() (
   [[ -f ${root}/etc/netplan/50-cloud-init.yaml && ! -s ${log} ]] \
     || fail 'configure_android_vm_network modified host without linux_vm_manager'
 
-  # 2. Present linux_vm_manager.service: drift reported, then cleanly remediated.
-  mkdir -p "${root}/etc/systemd/system"
-  : >"${root}/etc/systemd/system/linux_vm_manager.service"
-  android_linux_vm_manager_present "${root}" || fail 'linux_vm_manager not detected when present'
-  CHECK_DRIFT=0
-  out=$(check_android_vm_network_state "${root}")
-  for entry in /etc/netplan/50-cloud-init.yaml /run/systemd/network/10-netplan-all-en.network \
-      /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg \
-      /etc/systemd/network/05-unmanaged-en.network \
-      /etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf \
-      /etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf \
-      /etc/systemd/resolved.conf.d/99-fallback-dns.conf; do
-    grep -Fq "DRIFT    file ${entry}" <<<"${out}" \
-      || fail "android VM network check missed drift for ${entry}: ${out}"
-  done
-
-  local ipv4_present=1 route_present=1
   sudo() {
     case $1 in
       install)
@@ -1690,6 +1743,87 @@ test_android_vm_network_guard() (
         ;;
     esac
   }
+
+  # 2. Present linux_vm_manager.service on a DHCP guest (e.g. arm64 enp0s13):
+  # preserves netplan/DHCP and installs only watchdog + FallbackDNS drop-ins.
+  mkdir -p "${dhcp_root}/etc/systemd/system" "${dhcp_root}/etc/netplan" "${dhcp_root}/run/systemd/network"
+  : >"${dhcp_root}/etc/systemd/system/linux_vm_manager.service"
+  printf 'network:\n  version: 2\n' >"${dhcp_root}/etc/netplan/50-cloud-init.yaml"
+  printf '[Match]\nName=en*\n' >"${dhcp_root}/run/systemd/network/10-netplan-all-en.network"
+  ip() {
+    printf 'ip %s\n' "$*" >>"${log}"
+    case "$*" in
+      '-4 route show default'|'-4 route show default dev enp0s13')
+        printf 'default via 10.115.11.107 dev enp0s13 proto dhcp src 10.115.11.58 metric 100 \n'
+        return 0 ;;
+      '-o -4 addr show dev enp0s13'*)
+        printf '5: enp0s13    inet 10.115.11.58/24 metric 100 brd 10.115.11.255 scope global dynamic enp0s13\n'
+        return 0 ;;
+    esac
+  }
+  systemctl() {
+    printf 'systemctl %s\n' "$*" >>"${log}"
+    return 0
+  }
+  resolvectl() {
+    printf 'resolvectl %s\n' "$*" >>"${log}"
+    case "$*" in
+      'dns enp0s13') printf 'Link 5 (enp0s13): 10.115.11.107\n' ;;
+      'default-route enp0s13') printf 'Link 5 (enp0s13): yes\n' ;;
+      *) return 0 ;;
+    esac
+  }
+  CHECK_DRIFT=0
+  out=$(check_android_vm_network_state "${dhcp_root}")
+  for entry in /etc/netplan/50-cloud-init.yaml /run/systemd/network/10-netplan-all-en.network \
+      /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg \
+      /etc/systemd/network/05-unmanaged-en.network; do
+    ! grep -Fq "${entry}" <<<"${out}" \
+      || fail "DHCP android VM check unexpectedly flagged ${entry}: ${out}"
+  done
+  for entry in /etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf \
+      /etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf \
+      /etc/systemd/resolved.conf.d/99-fallback-dns.conf; do
+    grep -Fq "DRIFT    file ${entry}" <<<"${out}" \
+      || fail "DHCP android VM check missed drift for ${entry}: ${out}"
+  done
+
+  : >"${log}"
+  configure_android_vm_network "${dhcp_root}" >/dev/null
+  [[ -f ${dhcp_root}/etc/netplan/50-cloud-init.yaml && -f ${dhcp_root}/run/systemd/network/10-netplan-all-en.network ]] \
+    || fail 'DHCP guest netplan files were removed'
+  [[ ! -e ${dhcp_root}/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg \
+     && ! -e ${dhcp_root}/etc/systemd/network/05-unmanaged-en.network ]] \
+    || fail 'DHCP guest received static unmanaged-en/cloud-init-disable files'
+  for entry in "${ANDROID_VM_WATCHDOG_FILES[@]}"; do
+    cmp -s "${REPO_ROOT}/files/${entry%%|*}" "${dhcp_root}${entry#*|}" \
+      || fail "DHCP guest installed ${entry#*|} differs from payload"
+  done
+  grep -Fxq 'systemctl daemon-reload' "${log}" || fail 'DHCP guest did not run daemon-reload'
+  grep -Fxq 'systemctl restart systemd-networkd.service' "${log}" || fail 'DHCP guest did not restart networkd'
+  grep -Fxq 'systemctl restart systemd-resolved.service' "${log}" || fail 'DHCP guest did not restart resolved'
+  ! grep -Fq 'ip addr replace' "${log}" || fail 'DHCP guest injected static ip addr replace'
+  ! grep -Fq 'ip route replace' "${log}" || fail 'DHCP guest injected static ip route replace'
+  ! grep -Fq 'resolvectl dns enp0s13 10.115.11.107' "${log}" \
+    || fail 'DHCP guest overrode already-populated networkd DNS'
+
+  out=$(check_android_vm_network_state "${dhcp_root}")
+  ! grep -Fq 'DRIFT' <<<"${out}" || fail "DHCP android VM check still reports drift: ${out}"
+  for entry in "${ANDROID_VM_WATCHDOG_FILES[@]}"; do
+    grep -Fq "CURRENT  file ${entry#*|}" <<<"${out}" \
+      || fail "DHCP converged check missed CURRENT for ${entry#*|}: ${out}"
+  done
+  : >"${log}"
+  configure_android_vm_network "${dhcp_root}" >/dev/null
+  ! grep -Fq 'systemctl ' "${log}" || fail "DHCP converged re-run touched services: $(cat "${log}")"
+
+  # 3. Present linux_vm_manager.service on a static rtnetlink guest (enp0s14):
+  # drift reported for all 5 files + netplan removals, then cleanly remediated.
+  mkdir -p "${root}/etc/systemd/system"
+  : >"${root}/etc/systemd/system/linux_vm_manager.service"
+  android_linux_vm_manager_present "${root}" || fail 'linux_vm_manager not detected when present'
+
+  local ipv4_present=1 route_present=1
   systemctl() {
     printf 'systemctl %s\n' "$*" >>"${log}"
     case "$*" in
@@ -1730,6 +1864,19 @@ test_android_vm_network_guard() (
     esac
   }
 
+  CHECK_DRIFT=0
+  out=$(check_android_vm_network_state "${root}")
+  for entry in /etc/netplan/50-cloud-init.yaml /run/systemd/network/10-netplan-all-en.network \
+      /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg \
+      /etc/systemd/network/05-unmanaged-en.network \
+      /etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf \
+      /etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf \
+      /etc/systemd/resolved.conf.d/99-fallback-dns.conf; do
+    grep -Fq "DRIFT    file ${entry}" <<<"${out}" \
+      || fail "static android VM network check missed drift for ${entry}: ${out}"
+  done
+
+  : >"${log}"
   configure_android_vm_network "${root}" >/dev/null
   [[ ! -e ${root}/etc/netplan/50-cloud-init.yaml && ! -e ${root}/run/systemd/network/10-netplan-all-en.network ]] \
     || fail 'netplan files were not removed'
@@ -1752,10 +1899,10 @@ test_android_vm_network_guard() (
       || fail "converged check missed CURRENT for ${entry#*|}: ${out}"
   done
 
-  # 3. Idempotent re-run: no daemon-reload or service restarts.
+  # 4. Idempotent re-run: no daemon-reload or service restarts.
   : >"${log}"
   configure_android_vm_network "${root}" >/dev/null
-  [[ ! -s ${log} ]] || fail "converged re-run touched services: $(cat "${log}")"
+  ! grep -Fq 'systemctl ' "${log}" || fail "converged re-run touched services: $(cat "${log}")"
 )
 
 # Official Google Android SDK Platform-Tools: resolves stable channel (not dev)

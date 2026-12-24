@@ -633,10 +633,12 @@ DING desktop folder because Nautilus, which opens desktop folders, no longer lau
   the way when `venus_enabled` or `gfxstream_enabled` is active), and merge 24×24 Weston
   panel launchers as a fenced block in `~/.config/weston.ini` (preserving Googlebook's
   stock `[libinput]`, `[core]` and `[shell]` settings), and on `linux_vm_manager` guests
-  disable `cloud-init`/`netplan` DHCP on `en*` (`/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg`,
-  `/etc/systemd/network/05-unmanaged-en.network`), turn off the 3-minute `systemd-networkd`
-  and `systemd-resolved` sleep watchdogs, and configure `FallbackDNS` so host sleep cannot
-  wipe static IPv4, DNS or forwarded SSH. Re-running in a guest that
+  turn off the 3-minute `systemd-networkd` and `systemd-resolved` sleep watchdogs and
+  configure `FallbackDNS` — and when `en*` is statically host-configured (rather than
+  DHCPv4, as on arm64 Googlebook builds) also disable `cloud-init`/`netplan` DHCP on
+  `en*` (`/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg`,
+  `/etc/systemd/network/05-unmanaged-en.network`) — so host sleep cannot wipe static
+  IPv4, DNS or forwarded SSH without breaking DHCP-based guests. Re-running in a guest that
   previously ran under bare-metal detection automatically repairs it (and resumes cleanly
   if interrupted): updates any legacy bare-metal `debian.sources`, disables bare-metal services while
   keeping `ssh.service`, resets `default.target` to `multi-user.target`, purges

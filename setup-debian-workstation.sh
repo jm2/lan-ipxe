@@ -18,11 +18,13 @@
 # tools and background unattended-upgrades are skipped (agy CLI stays), tool
 # caches are pointed at local ext4 ($HOME/.cache) away from virtiofs,
 # Weston panel launchers are rendered into ~/.config/weston.ini, and on
-# linux_vm_manager guests cloud-init/netplan DHCP and 3-minute networkd/
-# resolved sleep watchdogs are neutralized so host sleep cannot wipe IPv4,
-# DNS or forwarded SSH. On amd64 everywhere, Google's official stable Android
-# SDK Platform-Tools (adb/fastboot) replace Debian's distro packages. Debian 12
-# (bookworm) is refused with a pointer to a Debian 13 guest.
+# linux_vm_manager guests the 3-minute networkd/resolved sleep watchdogs are
+# disabled with FallbackDNS configured (and cloud-init/netplan DHCP is
+# disabled only when en* is host-configured statically rather than via DHCP)
+# so host sleep cannot wipe IPv4, DNS or forwarded SSH. On amd64 everywhere,
+# Google's official stable Android SDK Platform-Tools (adb/fastboot) replace
+# Debian's distro packages. Debian 12 (bookworm) is refused with a pointer to
+# a Debian 13 guest.
 #
 # Run as your normal user - NOT root - from any directory: the config payloads
 # are resolved relative to this script (files/). Privileged steps go through
@@ -2558,20 +2560,30 @@ check_guest_repair_state() {
   fi
 }
 
-# Android Terminal / Googlebook guests with linux_vm_manager configure enp0s14
-# statically via rtnetlink and push DNS into systemd-resolved over D-Bus. Left
-# untouched, /etc/netplan/50-cloud-init.yaml regenerates
-# /run/systemd/network/10-netplan-all-en.network on any daemon-reload, and the
-# 3-minute systemd watchdogs kill networkd/resolved across Android host sleep,
-# causing networkd to reclaim en* for DHCP (wiping IPv4 and breaking both DNS
-# and socat's AI_ADDRCONFIG loopback SSH forwarder) and resolved to drop its
-# runtime DNS server list.
-ANDROID_VM_NET_FILES=(
-  "etc/cloud/cloud.cfg.d/99-disable-network-config.cfg|/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg"
-  "etc/systemd/network/05-unmanaged-en.network|/etc/systemd/network/05-unmanaged-en.network"
+# Android Terminal / Googlebook guests with linux_vm_manager hit the 3-minute
+# systemd watchdogs across Android host sleep (killing networkd and resolved).
+# On builds where linux_vm_manager configures en* statically via rtnetlink (e.g.
+# enp0s14) and pushes DNS into systemd-resolved over D-Bus, /etc/netplan/
+# 50-cloud-init.yaml also regenerates /run/systemd/network/10-netplan-all-en.network
+# on any daemon-reload, causing networkd to reclaim en* for DHCP (wiping static
+# IPv4 and breaking both DNS and socat's AI_ADDRCONFIG loopback SSH forwarder).
+# Other Googlebook builds (e.g. arm64 Debian 13 with enp0s13) rely on
+# systemd-networkd DHCPv4 across rotating 10.x.y.0/24 subnets, so disabling
+# netplan/marking en* unmanaged must be gated on static en* configuration while
+# the sleep-watchdog and FallbackDNS guards apply to all linux_vm_manager guests.
+ANDROID_VM_WATCHDOG_FILES=(
   "etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf|/etc/systemd/system/systemd-networkd.service.d/99-no-watchdog.conf"
   "etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf|/etc/systemd/system/systemd-resolved.service.d/99-no-watchdog.conf"
   "etc/systemd/resolved.conf.d/99-fallback-dns.conf|/etc/systemd/resolved.conf.d/99-fallback-dns.conf"
+)
+ANDROID_VM_STATIC_NET_FILES=(
+  "etc/cloud/cloud.cfg.d/99-disable-network-config.cfg|/etc/cloud/cloud.cfg.d/99-disable-network-config.cfg"
+  "etc/systemd/network/05-unmanaged-en.network|/etc/systemd/network/05-unmanaged-en.network"
+)
+# shellcheck disable=SC2034  # union checked by unit tests for payload existence
+ANDROID_VM_NET_FILES=(
+  "${ANDROID_VM_STATIC_NET_FILES[@]}"
+  "${ANDROID_VM_WATCHDOG_FILES[@]}"
 )
 ANDROID_VM_NET_REMOVE=(
   /etc/netplan/50-cloud-init.yaml
@@ -2579,8 +2591,8 @@ ANDROID_VM_NET_REMOVE=(
 )
 
 # android_linux_vm_manager_present [root]: true on Android/Googlebook Debian 13
-# guests whose network is owned by linux_vm_manager (older AVF images without
-# it may rely on DHCP).
+# guests with linux_vm_manager.service (older AVF images without it are left
+# untouched).
 # shellcheck disable=SC2120
 android_linux_vm_manager_present() {
   local root=${1:-}
@@ -2588,29 +2600,78 @@ android_linux_vm_manager_present() {
      || -e ${root}/usr/lib/systemd/system/linux_vm_manager.service ]]
 }
 
-# configure_android_vm_network [root]: installs the linux_vm_manager network,
-# watchdog and fallback-DNS guard, preserving live en* IPv4/route/DNS across
-# any required service restarts.
+# android_vm_static_network: true when this guest's en* IPv4 interface is
+# statically configured by the host (non-DHCP default route and permanent
+# global IPv4) rather than leased via DHCPv4 by systemd-networkd/netplan.
+# Fails safe (returns 1) when no live global IPv4 on en* is observable so
+# netplan DHCP is never stripped on a guest that needs it at boot.
+android_vm_static_network() {
+  local line iface addr_line seen_static=0 seen_default=0
+
+  while IFS= read -r line; do
+    if [[ ${line} =~ ^default[[:space:]].*[[:space:]]dev[[:space:]]+(en[^[:space:]]+) ]]; then
+      iface=${BASH_REMATCH[1]}
+      seen_default=1
+      [[ " ${line} " == *' proto dhcp '* ]] && return 1
+      while IFS= read -r addr_line; do
+        [[ " ${addr_line} " == *' inet '* ]] || continue
+        [[ " ${addr_line} " == *' dynamic '* ]] && return 1
+        seen_static=1
+      done < <(ip -o -4 addr show dev "${iface}" scope global 2>/dev/null || true)
+    fi
+  done < <(ip -4 route show default 2>/dev/null || true)
+
+  if (( seen_default )); then
+    if (( seen_static )); then return 0; fi
+    return 1
+  fi
+
+  while IFS= read -r addr_line; do
+    if [[ ${addr_line} =~ ^[0-9]+:[[:space:]]+(en[^[:space:]:]+)[[:space:]]+inet[[:space:]] ]]; then
+      [[ " ${addr_line} " == *' dynamic '* ]] && return 1
+      seen_static=1
+    fi
+  done < <(ip -o -4 addr show scope global 2>/dev/null || true)
+
+  if (( seen_static )); then return 0; fi
+  return 1
+}
+
+# configure_android_vm_network [root]: installs the linux_vm_manager sleep-
+# watchdog and FallbackDNS guard on every linux_vm_manager guest, and removes
+# netplan DHCP / marks en* unmanaged only when en* is statically configured by
+# the host, preserving live en* IPv4/route/DNS across any service restarts.
 # shellcheck disable=SC2120
 configure_android_vm_network() {
   local root=${1:-}
   android_linux_vm_manager_present "${root}" || return 0
 
-  local entry src dst net_changed=0 resolved_changed=0 daemon_reload_needed=0
-  local iface='' gw='' cidr='' dns_servers='' default_route='' line
+  local entry src dst static_net=0 net_changed=0 resolved_changed=0 daemon_reload_needed=0
+  local iface='' gw='' cidr='' dns_servers='' default_route='' current_dns='' line
+  local files=("${ANDROID_VM_WATCHDOG_FILES[@]}")
   local dns_arr=()
+  local i
 
-  for dst in "${ANDROID_VM_NET_REMOVE[@]}"; do
-    if [[ -e ${root}${dst} || -L ${root}${dst} ]] \
-        || { [[ -z ${root} && ! -x ${dst%/*} ]] && sudo test -e "${dst}" 2>/dev/null; }; then
-      sudo rm -f -- "${root}${dst}" || die "could not remove ${root}${dst}"
-      note "${dst}: removed (prevents netplan from reclaiming en* for DHCP)"
-      net_changed=1
-      daemon_reload_needed=1
-    fi
-  done
+  if android_vm_static_network; then
+    static_net=1
+    files=("${ANDROID_VM_STATIC_NET_FILES[@]}" "${files[@]}")
+  fi
 
-  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+  if (( static_net )); then
+    for dst in "${ANDROID_VM_NET_REMOVE[@]}"; do
+      if [[ -e ${root}${dst} || -L ${root}${dst} ]] \
+          || { [[ -z ${root} && ! -x ${dst%/*} ]] && sudo test -e "${dst}" 2>/dev/null; }; then
+        sudo rm -f -- "${root}${dst}" || die "could not remove ${root}${dst}"
+        note "${dst}: removed (prevents netplan from reclaiming en* for DHCP)"
+        net_changed=1
+        daemon_reload_needed=1
+      fi
+    done
+  else
+    note "Android VM en* uses DHCP (or has no static IPv4); keeping netplan DHCP and installing watchdog/FallbackDNS guard only"
+  fi
+
+  for entry in "${files[@]}"; do
     src=${entry%%|*}
     dst=${entry#*|}
     put_file -s "${FILES}/${src}" "${root}${dst}"
@@ -2649,22 +2710,29 @@ configure_android_vm_network() {
         break
       fi
     done < <(ip -4 route show default 2>/dev/null || true)
-    if [[ -n ${iface} ]]; then
+    if (( static_net )) && [[ -n ${iface} ]]; then
       cidr=$(ip -o -4 addr show dev "${iface}" scope global 2>/dev/null \
         | awk '$3 == "inet" { print $4; exit }') || cidr=
     fi
     sudo systemctl restart systemd-networkd.service \
       || die "could not restart systemd-networkd after updating Android VM network guard"
-    if [[ -n ${iface} && -n ${cidr} ]] \
-        && ! ip -o -4 addr show dev "${iface}" 2>/dev/null | grep -Fq " ${cidr}"; then
-      sudo ip addr replace "${cidr}" dev "${iface}" \
-        || die "could not restore ${cidr} on ${iface}"
-      note "${iface}: restored ${cidr} after transitioning off netplan DHCP"
-    fi
-    if [[ -n ${iface} && -n ${gw} ]] \
-        && ! ip -4 route show default dev "${iface}" 2>/dev/null | grep -Fq "via ${gw}"; then
-      sudo ip route replace default via "${gw}" dev "${iface}" \
-        || die "could not restore default route via ${gw} on ${iface}"
+    if (( static_net )); then
+      if [[ -n ${iface} && -n ${cidr} ]] \
+          && ! ip -o -4 addr show dev "${iface}" 2>/dev/null | grep -Fq " ${cidr}"; then
+        sudo ip addr replace "${cidr}" dev "${iface}" \
+          || die "could not restore ${cidr} on ${iface}"
+        note "${iface}: restored ${cidr} after transitioning off netplan DHCP"
+      fi
+      if [[ -n ${iface} && -n ${gw} ]] \
+          && ! ip -4 route show default dev "${iface}" 2>/dev/null | grep -Fq "via ${gw}"; then
+        sudo ip route replace default via "${gw}" dev "${iface}" \
+          || die "could not restore default route via ${gw} on ${iface}"
+      fi
+    elif [[ -n ${iface} ]]; then
+      for (( i = 0; i < 40; i++ )); do
+        ip -4 route show default dev "${iface}" 2>/dev/null | grep -Fq 'default ' && break
+        sleep 0.25
+      done
     fi
   fi
 
@@ -2686,12 +2754,16 @@ configure_android_vm_network() {
     sudo systemctl restart systemd-resolved.service \
       || die "could not restart systemd-resolved after updating Android VM network guard"
     if [[ -n ${iface} && -n ${dns_servers} ]]; then
-      read -r -a dns_arr <<<"${dns_servers}"
-      sudo resolvectl dns "${iface}" "${dns_arr[@]}" \
-        || warn "could not restore runtime DNS (${dns_servers}) on ${iface}; FallbackDNS remains active"
-      if [[ ${default_route} == yes ]]; then
-        sudo resolvectl default-route "${iface}" yes \
-          || warn "could not restore default-route DNS setting on ${iface}"
+      current_dns=$(resolvectl dns "${iface}" 2>/dev/null \
+        | sed -E 's/^Link [0-9]+ \([^)]+\):[[:space:]]*//') || current_dns=
+      if (( static_net )) || [[ -z ${current_dns} ]]; then
+        read -r -a dns_arr <<<"${dns_servers}"
+        sudo resolvectl dns "${iface}" "${dns_arr[@]}" \
+          || warn "could not restore runtime DNS (${dns_servers}) on ${iface}; FallbackDNS remains active"
+        if [[ ${default_route} == yes ]]; then
+          sudo resolvectl default-route "${iface}" yes \
+            || warn "could not restore default-route DNS setting on ${iface}"
+        fi
       fi
     fi
   fi
@@ -2703,12 +2775,17 @@ configure_android_vm_network() {
 check_android_vm_network_state() {
   local root=${1:-} entry dst
   android_linux_vm_manager_present "${root}" || return 0
-  for dst in "${ANDROID_VM_NET_REMOVE[@]}"; do
-    if [[ -e ${root}${dst} || -L ${root}${dst} ]]; then
-      check_report DRIFT "file ${dst} (removed on apply; prevents netplan from reclaiming en* for DHCP)"
-    fi
-  done
-  for entry in "${ANDROID_VM_NET_FILES[@]}"; do
+  if android_vm_static_network; then
+    for dst in "${ANDROID_VM_NET_REMOVE[@]}"; do
+      if [[ -e ${root}${dst} || -L ${root}${dst} ]]; then
+        check_report DRIFT "file ${dst} (removed on apply; prevents netplan from reclaiming en* for DHCP)"
+      fi
+    done
+    for entry in "${ANDROID_VM_STATIC_NET_FILES[@]}"; do
+      check_file "${FILES}/${entry%%|*}" "${root}${entry#*|}" "file ${entry#*|}"
+    done
+  fi
+  for entry in "${ANDROID_VM_WATCHDOG_FILES[@]}"; do
     check_file "${FILES}/${entry%%|*}" "${root}${entry#*|}" "file ${entry#*|}"
   done
 }
@@ -4321,7 +4398,7 @@ print_plan() {
   printf '      /etc/default/locale linked to /etc/locale.conf (as Debian 13 relinks it at boot)\n'
   if (( IS_ANDROID )); then
     printf 'PLAN: unattended-upgrades: skipped in an android guest (avoid low-RAM / dpkg lock contention)\n'
-    printf 'PLAN: Android linux_vm_manager network guard (when linux_vm_manager.service is present): disable cloud-init/netplan DHCP on en*, mark en* unmanaged in systemd-networkd, disable networkd/resolved sleep watchdogs, and set FallbackDNS\n'
+    printf 'PLAN: Android linux_vm_manager network guard (when linux_vm_manager.service is present): disable networkd/resolved sleep watchdogs and set FallbackDNS (and disable cloud-init/netplan DHCP / mark en* unmanaged only when en* is static, not DHCP)\n'
     printf 'PLAN: Weston panel launchers -> %s (managed fenced block; preserves stock [libinput]/[core]/[shell] and host taskbar pinning is host-owned)\n' "$(weston_ini_path)"
   else
     printf 'PLAN: unattended-upgrades applies every update (%s)%s\n' "${UPDATE_TIMERS[*]}" \
